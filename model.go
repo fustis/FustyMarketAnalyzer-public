@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,7 +27,7 @@ type Config struct {
 }
 
 func defaults() Config {
-	return Config{Region: "RU", Sales: 20, Hours: 6, FreshHours: 2, Buyouts: 3, Fee: 5, Step: 1, Favorites: []string{}}
+	return Config{Region: "RU", Sales: 20, Hours: 6, FreshHours: 2, Buyouts: 3, Fee: 5, MinROI: 10, Step: 1, Favorites: []string{}}
 }
 func (c Config) valid() bool {
 	return slices.Contains([]string{"RU", "EU", "NA", "SEA", "NEA"}, c.Region) && c.Sales >= 10 && c.Sales <= 1000 && c.Hours >= 3 && c.Hours <= 24 && c.FreshHours >= 1 && c.FreshHours <= 6 && c.Buyouts >= 2 && c.Buyouts <= 100 && c.Fee >= 0 && c.Fee <= 50 && c.Extra >= 0 && c.Extra <= 1e10 && c.Step >= 1 && c.Step <= 1e9 && c.Budget >= 0 && c.Budget <= 1e13 && c.MinProfit >= 0 && c.MinProfit <= 1e13 && c.MinROI >= 0 && c.MinROI <= 10000 && len(c.Favorites) <= 200
@@ -137,6 +138,7 @@ type Trend struct {
 	Trials, Hits                                 int
 }
 type Row struct {
+	DayNight                                                                         DayNight
 	Pack                                                                             int64
 	ID, Name, Cat, Key, Variant                                                      string
 	Checked, LotChecked, HistoryAsOf, LotsAsOf, Changed, Next, LotDue, Last, LastLot int64
@@ -149,6 +151,8 @@ type Row struct {
 	Trend                                                                            Trend
 	Trade                                                                            *Trade
 	Reason                                                                           string
+	Quality                                                                          string `json:",omitempty"`
+	QualityRank                                                                      int
 }
 type Point struct {
 	Time, Volume           int64
@@ -165,6 +169,7 @@ type SaleLevel struct {
 	Count, Recent int
 }
 type Detail struct {
+	Hourly                            [24]PeriodSales
 	DayLevels                         []SaleLevel
 	Row                               Row
 	Stats                             Stats
@@ -254,6 +259,24 @@ func variant(i Item, attrs map[string]any) string {
 		return "?"
 	}
 	return strings.Join(parts, " · ")
+}
+
+var artifactQualityRE = regexp.MustCompile(`^Кач\.\s*(\d+)`)
+var artifactQualityNames = []string{"Обычный", "Необычный", "Особый", "Редкий", "Исключительный", "Легендарный", "Уникальный"}
+
+func artifactQuality(variant string) (int, string) {
+	m := artifactQualityRE.FindStringSubmatch(variant)
+	if m == nil {
+		return 0, ""
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, ""
+	}
+	if n >= 0 && n < len(artifactQualityNames) {
+		return n, artifactQualityNames[n]
+	}
+	return n, "Кач. " + m[1]
 }
 
 // Merge by multiset. The API has no public sale ID. Two identical rows in one
