@@ -21,7 +21,7 @@ const latest = {
       variant: "Кач. 3 · +0", ask: 1250000, median: 1524000, mean: 1500000, sales: 30,
       hours: 12, offers: 6, stock: 12, change_pct: -18, stale: false,
       trend: { direction: "up", change_pct: -25, target: 1400000, projected_pct: 6, trials: 2, hits: 1, why: "оценка" },
-      trade: { qualifies: true, gain: 9235, roi: 9.2, cost: 100000, gross: 114985, qty: 10, resell: 11498.5, sold_at_target: 5, recent_at_target: 5 },
+      trade: { qualifies: true, gain: 9235, roi: 12, cost: 100000, gross: 114985, qty: 10, resell: 11498.5, sold_at_target: 5, recent_at_target: 5 },
     },
     {
       key: "magma|Кач. 3 · +0#1", id: "magma", name: "Магма <тест>", pack: 1,
