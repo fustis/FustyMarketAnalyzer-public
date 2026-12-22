@@ -248,8 +248,12 @@ test("scheduled skips dispatch while a run is active or recent", async () => {
   assert.equal(state.dispatches.length, 0);
 
   state.workflowRuns = [{ status: "completed", created_at: new Date().toISOString() }];
-  await worker.scheduled({ cron: "*/10 * * * *" }, env);
+  await worker.scheduled({ cron: "*/5 * * * *" }, env);
   assert.equal(state.dispatches.length, 0);
+
+  state.workflowRuns = [{ status: "completed", created_at: new Date(Date.now() - 5 * 60 * 1000).toISOString() }];
+  await worker.scheduled({ cron: "*/5 * * * *" }, env);
+  assert.equal(state.dispatches.length, 1);
 });
 
 test("scheduled does nothing without dispatch token", async () => {
