@@ -8,6 +8,7 @@ import argparse
 import html
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -18,7 +19,17 @@ COOLDOWN_MOVE = 6 * 3600
 COOLDOWN_TREND = 12 * 3600
 MAX_PER_RUN = 6
 MIN_CHEAP_GAIN = 500
-MIN_CHEAP_ROI = 2.0
+MIN_CHEAP_ROI = 10.0
+QUALITY_NAMES = {
+    0: "Обычный",
+    1: "Необычный",
+    2: "Особый",
+    3: "Редкий",
+    4: "Исключительный",
+    5: "Легендарный",
+    6: "Уникальный",
+}
+QUALITY_RE = re.compile(r"^Кач\.\s*(\d+)(?:\s*·\s*)?")
 
 
 def load_json(path):
@@ -62,15 +73,29 @@ def msk(ts):
         return "—"
 
 
+def variant_text(item):
+    variant = str(item.get("variant") or "")
+    quality = str(item.get("quality") or "")
+    rest = variant
+    if variant:
+        match = QUALITY_RE.match(variant)
+        if match:
+            rank = int(match.group(1))
+            if not quality:
+                quality = QUALITY_NAMES.get(rank, f"Кач. {rank}")
+            rest = variant[match.end():]
+    return " · ".join(part for part in (quality, rest) if part)
+
+
 def display_name(item):
     name = html.escape(str(item.get("name") or item.get("id") or "?"))
     pack = item.get("pack")
-    variant = item.get("variant") or ""
+    variant = variant_text(item)
     suffix = []
     if pack:
         suffix.append(f"×{pack}")
     if variant:
-        suffix.append(html.escape(str(variant)))
+        suffix.append(html.escape(variant))
     if suffix:
         return f"{name} ({' · '.join(suffix)})"
     return name
