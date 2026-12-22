@@ -49,8 +49,8 @@ class AlertsTest(unittest.TestCase):
 
     def test_cheap_lot_alert_and_cooldown(self):
         cheap = item(trade={
-            "qty": 15, "cost": 100000, "gross": 114985, "fee": 5750, "gain": 9235,
-            "roi": 9.235, "resell": 7665.67, "qualifies": True, "sold_at_target": 5,
+            "qty": 15, "cost": 90000, "gross": 114985, "fee": 5750, "gain": 19235,
+            "roi": 21.372, "resell": 7665.67, "qualifies": True, "sold_at_target": 5,
             "recent_at_target": 5, "recent_sales": 7,
         })
         prev = current([item(trade=None)])
@@ -58,13 +58,20 @@ class AlertsTest(unittest.TestCase):
         out, state = alerts.build_alerts(prev, current([cheap]), {}, now)
         self.assertEqual([a["key"] for a in out], ["cheap:magma|Кач. 3 · +0#1"])
         self.assertIn("Выгодный лот", out[0]["text"])
-        self.assertIn("9 235 ₽", out[0]["text"])
-        self.assertIn("доходность 9,2%", out[0]["text"])
+        self.assertIn("19 235 ₽", out[0]["text"])
+        self.assertIn("доходность 21,4%", out[0]["text"])
+        low = item(trade={
+            "qty": 15, "cost": 100000, "gross": 114985, "fee": 5750, "gain": 9235,
+            "roi": 9.235, "resell": 7665.67, "qualifies": True, "sold_at_target": 5,
+            "recent_at_target": 5, "recent_sales": 7,
+        })
+        low_out, _ = alerts.build_alerts(prev, current([low]), {}, now)
+        self.assertNotIn("cheap:magma|Кач. 3 · +0#1", [a["key"] for a in low_out])
         again, state = alerts.build_alerts(prev, current([cheap]), state, now + 60)
         self.assertEqual(again, [])
         later, state = alerts.build_alerts(prev, current([cheap]), state, now + alerts.COOLDOWN_CHEAP + 1)
         self.assertEqual(len(later), 1)
-        grew = dict(cheap, trade=dict(cheap["trade"], gain=20000))
+        grew = dict(cheap, trade=dict(cheap["trade"], gain=30000))
         sooner, _ = alerts.build_alerts(prev, current([grew]), state, now + alerts.COOLDOWN_CHEAP + 1000)
         self.assertEqual(len(sooner), 1, "much better profit may bypass the cooldown")
 
