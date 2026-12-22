@@ -90,24 +90,26 @@ func run() error {
 	if hasCloud && cloudCfgErr != nil {
 		lifecycle("cloud config error")
 	}
-	cloudOnly := hasCloud && cloudCfgErr == nil && cloudCfg.cloudOnly()
-	if hasCloud && cloudCfgErr == nil {
-		syncCtx, syncCancel := context.WithTimeout(context.Background(), 4*time.Second)
-		if n, syncErr := syncWithConfig(syncCtx, db, cloudCfg); syncErr != nil {
-			lifecycle("cloud sync failed")
-		} else if n > 0 {
-			lifecycle("cloud sync ok")
+	// A malformed cloud config must not start a second unrestricted collector.
+	cloudOnly := hasCloud && (cloudCfgErr != nil || cloudCfg.cloudOnly())
+	hybrid := hasCloud && cloudCfgErr == nil && cloudCfg.Collect == "hybrid"
+	var cred Credentials
+	var keyErr error
+	lim := &Limiter{}
+	if !cloudOnly {
+		cred, keyErr = loadCredentials(root)
+		lim = loadLimiter(root)
+		if hybrid {
+			lim.perMinute = hybridLocalLimit
 		}
-		syncCancel()
 	}
-	cred, keyErr := loadCredentials(root)
-	lim := loadLimiter(root)
-	if cloudOnly {
-		// The desktop app does not call EXBO in cloud mode. A fresh limiter
-		// keeps old local pauses from appearing in the interface.
-		lim = &Limiter{}
-		lim.info.LastOK = timestamp()
-		lim.info.LastLive = timestamp()
+	if hasCloud && !cloudOnly && !hybrid {
+		// Preserve the optional startup import for legacy local mode.
+		syncCtx, cancelSync := context.WithTimeout(context.Background(), 4*time.Second)
+		if _, e := syncWithConfig(syncCtx, db, cloudCfg); e != nil {
+			lifecycle("cloud sync failed")
+		}
+		cancelSync()
 	}
 	src := &Source{auth: &Session{http: client(), cred: cred}, rate: lim, base: endpoint}
 	app, err := newApp(root, db, src)
@@ -115,10 +117,8 @@ func run() error {
 		db.db.Close()
 		return err
 	}
-	app.cloudOnly = cloudOnly
-	if cloudOnly {
-		// Price data comes from the cloud worker; local EXBO credentials are unused.
-		app.enabled = true
+	if cloudOnly || hybrid {
+		app.initCloud(cloudCfg, cloudOnly)
 	}
 	if keyErr != nil && !os.IsNotExist(keyErr) && !cloudOnly {
 		app.warning = "Не удалось открыть ключи EXBO. Проверь ключи или переменные окружения STALZONE_CLIENT_ID и STALZONE_CLIENT_SECRET."
@@ -140,9 +140,10 @@ func run() error {
 	go func() { done <- srv.Serve(ln); cancel() }()
 	// Most cold reads take around 10 seconds. Network work may overlap,
 	// but every request, including extra pages, goes through one limiter.
-	if cloudOnly {
-		go cloudSyncLoop(ctx, app, app.db, root, cloudCfg.pollInterval())
-	} else {
+	if cloudOnly || hybrid {
+		app.startCloud()
+	}
+	if !cloudOnly {
 		if *workers < 1 || *workers > 64 {
 			*workers = 48
 		}

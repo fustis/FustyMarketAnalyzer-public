@@ -162,6 +162,10 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		send(w, 200, true)
 	})
 	mux.HandleFunc("POST /api/keys", func(w http.ResponseWriter, r *http.Request) {
+		if a.cloudOnly {
+			problem(w, 409, "В режиме облака локальные ключи не используются")
+			return
+		}
 		var c struct {
 			Credentials
 			SessionOnly bool
@@ -199,14 +203,30 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		case "resume":
 			a.setPaused(false)
 			a.warning = ""
+			if a.cloudRefresh != nil {
+				a.requestCloud()
+			}
 		case "focus", "refresh":
 			m := a.status[control.ID]
 			if control.ID == "" && control.Action == "focus" {
 				a.focus = ""
 				break
 			}
-			if control.Action == "refresh" && a.cloudOnly {
-				send(w, 200, "Данные обновляются из облака")
+			if control.Action == "refresh" && a.cloudRefresh != nil && (a.cloudOnly || control.ID == "" || a.cloudFresh(control.ID, timestamp()) || !a.enabled) {
+				if a.paused {
+					problem(w, 409, "Сначала возобнови синхронизацию")
+					return
+				}
+				if a.cloud.Busy || len(a.cloudRefresh) > 0 {
+					send(w, 200, "Уже загружаем данные из облака")
+					return
+				}
+				if left := a.cloud.LastAttempt + 5 - timestamp(); left > 0 {
+					send(w, 200, fmt.Sprintf("Повторная проверка через %d с", left))
+					return
+				}
+				a.requestCloud()
+				send(w, 200, "Запросили свежий снимок из облака")
 				return
 			}
 			if m == nil || len(m.rows) == 0 {

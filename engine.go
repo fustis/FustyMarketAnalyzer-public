@@ -28,6 +28,9 @@ type App struct {
 	status                 map[string]*meta
 	paused, enabled        bool
 	cloudOnly              bool
+	cloud                  CloudStatus
+	cloudTimes             map[string]int64
+	cloudRefresh           chan struct{}
 	warning, focus         string
 	lastError, lastSuccess int64
 	changes                uint64
@@ -212,7 +215,11 @@ type task struct {
 func (a *App) take() (task, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.paused || !a.enabled || a.ctx.Err() != nil {
+	if a.paused || !a.enabled || a.cloudOnly || a.ctx.Err() != nil {
+		return task{}, false
+	}
+	// Match the bot's current list before starting catalogue discovery.
+	if a.cloud.Hybrid && a.cloud.LastSync == 0 && a.cloud.Error == "" {
 		return task{}, false
 	}
 	now := timestamp()
@@ -222,7 +229,7 @@ func (a *App) take() (task, bool) {
 	for i := range a.order {
 		it := &a.order[i]
 		m := a.status[it.ID]
-		if m.busy {
+		if m.busy || a.cloudFresh(it.ID, now) && !m.priority {
 			continue
 		}
 		if m.priority {
@@ -423,7 +430,12 @@ func (a *App) work(t task) {
 				}
 			case 401, 403:
 				s.Failure = err.Error()
-				a.setPaused(true)
+				if a.cloud.Hybrid {
+					// A rejected local credential must not pause cloud downloads.
+					a.enabled = false
+				} else {
+					a.setPaused(true)
+				}
 			case 429, 503:
 				// A server-wide quota pause says nothing about this item.
 				// Keep its last confirmed rows visible and retry soon.
@@ -529,6 +541,7 @@ func (a *App) work(t task) {
 }
 
 type State struct {
+	Cloud                                                                 *CloudStatus `json:",omitempty"`
 	Platform                                                              string
 	Config                                                                Config
 	Rate                                                                  RateInfo
@@ -545,11 +558,31 @@ func (a *App) state() State {
 	defer a.mu.RUnlock()
 	st := State{Config: a.cfg, Rate: a.src.rate.state(), Now: timestamp(), Version: a.changes, Ready: a.enabled, Paused: a.paused, Warning: a.warning, LastSuccess: a.lastSuccess, Total: len(a.order), Rows: []Row{}}
 	st.Platform = runtime.GOOS
-	for _, m := range a.status {
+	if a.cloudRefresh != nil {
+		c := a.cloud
+		c.LocalReady = !a.cloudOnly && a.enabled
+		c.Total = len(a.cloudTimes)
+		for _, at := range a.cloudTimes {
+			if at > 0 && st.Now-at <= 20*60 {
+				c.Fresh++
+			}
+		}
+		st.Cloud = &c
+		st.Ready = true
+		if a.cloudOnly {
+			st.Total = c.Total
+			st.LastSuccess = c.NewestLots
+		}
+	}
+	for id, m := range a.status {
+		_, watched := a.cloudTimes[id]
+		if a.cloudOnly && (!watched || a.cfg.Region != a.cloud.Region) {
+			continue
+		}
 		if m.checked > 0 {
 			st.Cached++
 		}
-		if m.verified {
+		if m.verified && (!a.cloudOnly || a.cloudFresh(id, st.Now)) {
 			st.Checked++
 		}
 		if m.fail {
@@ -561,7 +594,7 @@ func (a *App) state() State {
 		if m.busy {
 			st.Busy++
 		}
-		if m.priority || m.due <= st.Now && !m.busy {
+		if m.priority || m.due <= st.Now && !m.busy && !a.cloudFresh(id, st.Now) {
 			st.Waiting++
 		}
 		if len(m.rows) > 0 {
@@ -590,6 +623,9 @@ func (a *App) detail(key string, span int64) (Detail, error) {
 	region := a.cfg.Region
 	id, _, _ := strings.Cut(key, "|")
 	m, ok := a.status[id]
+	if _, watched := a.cloudTimes[id]; a.cloudOnly && (!watched || region != a.cloud.Region) {
+		ok = false
+	}
 	var row Row
 	if ok {
 		for _, r := range m.rows {

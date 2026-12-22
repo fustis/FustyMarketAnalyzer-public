@@ -53,7 +53,7 @@ type CloudConfig struct {
 
 // By default a configured cloud feed puts the desktop app into read-only cloud
 // mode: only one collector (the scheduled cloud job) uses the EXBO credentials.
-func (c CloudConfig) cloudOnly() bool { return c.Collect != "local" }
+func (c CloudConfig) cloudOnly() bool { return c.Collect != "local" && c.Collect != "hybrid" }
 func (c CloudConfig) pollInterval() time.Duration {
 	n := c.PollMinutes
 	if n < 1 {
@@ -75,7 +75,7 @@ func loadCloudConfig(dir string) (CloudConfig, bool, error) {
 		return CloudConfig{}, false, nil
 	}
 	if err != nil {
-		return CloudConfig{}, false, err
+		return CloudConfig{}, true, errors.New("не удалось открыть cloud.json")
 	}
 	if len(b) > 4096 {
 		return CloudConfig{}, true, errors.New("cloud.json слишком большой")
@@ -103,8 +103,8 @@ func validateCloudConfig(c CloudConfig) error {
 	if len(c.Token) > 4096 || strings.ContainsAny(c.Token, "\r\n") {
 		return errors.New("некорректный токен в cloud.json")
 	}
-	if c.Collect != "" && c.Collect != "cloud" && c.Collect != "local" {
-		return errors.New("поле collect в cloud.json: cloud или local")
+	if c.Collect != "" && c.Collect != "cloud" && c.Collect != "local" && c.Collect != "hybrid" {
+		return errors.New("укажи cloud, hybrid или local в поле collect файла cloud.json")
 	}
 	if c.PollMinutes < 0 || c.PollMinutes > 1440 {
 		return errors.New("poll_minutes в cloud.json должно быть от 0 до 1440")
@@ -348,6 +348,10 @@ func exportSyncBundle(dir string, db *Storage, st State, now int64) error {
 }
 
 func mergeSyncBundle(db *Storage, b SyncBundle, now int64) (int, error) {
+	return mergeWithEvents(db, b, now, nil)
+}
+
+func mergeWithEvents(db *Storage, b SyncBundle, now int64, events func(Snapshot, Snapshot) []Event) (int, error) {
 	if b.Version != 1 {
 		return 0, errors.New("неизвестная версия облачных данных")
 	}
@@ -370,7 +374,17 @@ func mergeSyncBundle(db *Storage, b SyncBundle, now int64) (int, error) {
 		if local.ID != "" && max(local.Checked, local.LotChecked) >= max(s.Checked, s.LotChecked) {
 			continue
 		}
-		if err := db.update(b.Region, s, nil); err != nil {
+		// A partial page must not shorten a chart that was already collected
+		// on this machine. Only merge compatible records, never old live lots.
+		if s.HistoryPartial && len(local.Sales) > 0 && s.VariantSchema == local.VariantSchema {
+			s.Sales, _, _ = mergeSales(s.Sales, local.Sales)
+			s.normalize(now)
+		}
+		var feed []Event
+		if events != nil {
+			feed = events(local, s)
+		}
+		if err := db.update(b.Region, s, feed); err != nil {
 			return changed, err
 		}
 		changed++
@@ -387,32 +401,36 @@ func syncFromCloud(ctx context.Context, db *Storage, dir string) (int, error) {
 }
 
 func syncWithConfig(ctx context.Context, db *Storage, cfg CloudConfig) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", cfg.URL, nil)
+	bundle, err := fetchBundle(ctx, cfg)
 	if err != nil {
 		return 0, err
+	}
+	return mergeSyncBundle(db, bundle, timestamp())
+}
+
+func fetchBundle(ctx context.Context, cfg CloudConfig) (SyncBundle, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", cfg.URL, nil)
+	if err != nil {
+		return SyncBundle{}, errors.New("проверь адрес облака в cloud.json")
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "application/gzip, application/json")
 	if cfg.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	}
-	res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	res, err := (&http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if err != nil {
-		return 0, errors.New("облако недоступно")
+		return SyncBundle{}, errors.New("облако недоступно")
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return 0, fmt.Errorf("облако вернуло HTTP %d", res.StatusCode)
+		return SyncBundle{}, fmt.Errorf("облако вернуло HTTP %d", res.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
-	if err != nil {
-		return 0, errors.New("не удалось скачать облачные данные")
+	raw, err := io.ReadAll(io.LimitReader(res.Body, (32<<20)+1))
+	if err != nil || len(raw) > 32<<20 {
+		return SyncBundle{}, errors.New("не удалось скачать облачные данные")
 	}
-	bundle, err := decodeBundle(raw)
-	if err != nil {
-		return 0, err
-	}
-	return mergeSyncBundle(db, bundle, timestamp())
+	return decodeBundle(raw)
 }
 
 func decodeBundle(raw []byte) (SyncBundle, error) {
@@ -423,8 +441,8 @@ func decodeBundle(raw []byte) (SyncBundle, error) {
 			return bundle, errors.New("повреждённые облачные данные")
 		}
 		defer z.Close()
-		raw, err = io.ReadAll(io.LimitReader(z, 64<<20))
-		if err != nil {
+		raw, err = io.ReadAll(io.LimitReader(z, (64<<20)+1))
+		if err != nil || len(raw) > 64<<20 {
 			return bundle, errors.New("повреждённые облачные данные")
 		}
 	}
@@ -547,25 +565,6 @@ func (a *App) reload() {
 	_ = a.load()
 	a.changes++
 	a.mu.Unlock()
-}
-
-func cloudSyncLoop(ctx context.Context, app *App, db *Storage, dir string, interval time.Duration) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			n, err := syncFromCloud(syncCtx, db, dir)
-			cancel()
-			if err == nil && n > 0 {
-				app.reload()
-				lifecycle("cloud refresh")
-			}
-		}
-	}
 }
 
 func runExport(root string) error {

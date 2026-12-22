@@ -62,19 +62,33 @@ function panelMessage(title,body,action=''){
  const html=`<div class="blankIcon">${icon('graph')}</div><h2>${title}</h2><p>${body}</p>${action}`;
  if($('#loading').innerHTML!==html)$('#loading').innerHTML=html;
 }
+function cloudNotice(){
+ const c=S.Cloud;
+ if(!c||S.Paused)return '';
+ if(c.Error)return 'Не удалось обновить облако. '+c.Error+'.';
+ if(c.Region&&S.Config.Region!==c.Region)return 'В облаке выбран другой регион.';
+ if(!c.LastSync)return '';
+ if(!c.Fresh)return 'Свежих данных из облака пока нет.'+(c.NewestLots?' Последние цены получены '+ago(c.NewestLots)+'.':'');
+ return '';
+}
 function renderHeader(){
- const g=S.Rate,hold=g.PausedUntil>S.Now||S.Paused||g.ConnectivityIssue;
- $('#conn').textContent=!S.Ready?'Нет ключей':!S.Paused&&g.ConnectivityIssue?'Проверка связи':hold?'На паузе':g.LastOK?'API подключён':'Подключение';
- $('#statusButton').classList.toggle('muted',!S.Ready||hold||!g.LastOK);
+ const g=S.Rate,c=S.Cloud,only=c&&!c.Hybrid,hold=g.PausedUntil>S.Now||S.Paused||g.ConnectivityIssue;
+ const remote=c?.Fresh>0&&!c.Error,live=g.LastOK&&S.Now-g.LastOK<=120&&!hold;
+ let label=!S.Ready?'Нет ключей':g.ConnectivityIssue?'Проверка связи':hold?'На паузе':live?'API подключён':'Подключение';
+ if(c)label=remote?(live?'EXBO + облако':'Облако'):live?'EXBO':c.Error?'Ошибка связи':c.LastSync?'Ждём данные':'Подключение';
+ $('#conn').textContent=S.Paused?'На паузе':label;
+ $('#statusButton').classList.toggle('muted',S.Paused||!remote&&!live);
  $('#region').textContent=S.Config.Region;
  $('#profitCount').textContent=profits().length||'';
  $('#nRows').textContent=S.Rows.length;
- $('#progressLabel').textContent=!S.Ready?'Ожидание подключения':S.Checked===S.Total?'Каталог проверен':hold?'Сбор на паузе':'Проверка каталога';
- $('#progressCount').textContent=cash(S.Checked)+' / '+cash(S.Total);
- $('#progressBar').style.width=100*S.Checked/Math.max(1,S.Total)+'%';
- $('#speed').textContent=g.Recent+' запр./мин';
+ $('#progressLabel').textContent=!S.Ready?'Ожидание подключения':hold?'Сбор на паузе':only?'Свежие в облаке':S.Checked===S.Total?'Каталог проверен':'Проверка каталога';
+ const ready=only?c.Fresh:S.Checked;
+ $('#progressCount').textContent=cash(ready)+' / '+cash(S.Total);
+ $('#progressBar').style.width=100*ready/Math.max(1,S.Total)+'%';
+ $('#speed').textContent=only?(c.Busy?'Синхронизация…':'Проверка '+compactTime(c.LastSync)):g.Recent+' запр./мин';
+ $('#statusLink').textContent=c?(c.Busy?'Загрузка…':c.Error?'Ошибка облака ↗':c.Hybrid?'Облако '+c.Fresh+'/'+c.Total+' ↗':'Статус облака ↗'):'Статус API ↗';
  $('#footTime').textContent='Локальное время '+compactTime(S.Now);
- const msg=!S.Ready?S.Warning:S.Paused?'Сбор приостановлен. '+S.Warning:g.ConnectivityIssue?(S.Warning||'Нет ответа от EXBO.')+(g.PausedUntil>S.Now?' Следующая проверка в '+compactTime(g.PausedUntil):' Проверяем связь…'):g.PausedUntil>S.Now?'Пауза по условиям сервера. Продолжим в '+compactTime(g.PausedUntil):'';
+ const msg=!S.Ready?S.Warning:S.Paused?(c?'Синхронизация на этом устройстве приостановлена. ':'Сбор приостановлен. ')+S.Warning:g.ConnectivityIssue?(S.Warning||'Нет ответа от EXBO.')+(g.PausedUntil>S.Now?' Следующая проверка в '+compactTime(g.PausedUntil):' Проверяем связь…'):g.PausedUntil>S.Now?'Пауза EXBO до '+compactTime(g.PausedUntil):c?.Hybrid&&!c.LocalReady?'Локальный сбор выключен. Проверь ключи EXBO в настройках.':cloudNotice();
  $('#warning').hidden=!msg;
  $('#warning').innerHTML=esc(msg)+' <button class="link" data-act="'+(!S.Ready?'connect':'status')+'">Подробнее</button>';
 }
@@ -118,7 +132,16 @@ function displayTitle(r){
 function renderMarket(force=false){
  if(!S || view!=='market')return;
  renderList();
+ if(!S.Rows.length){requestID++;D=null;renderedVersion='';focusSent=''}
  if(!S.Ready){panelMessage('Подключи аукцион','Введи Client ID и Client Secret приложения EXBO, чтобы загрузить лоты и историю продаж.','<button class="primary" data-act="connect">Подключить EXBO</button>');return}
+ if(S.Cloud&&!S.Rows.length){
+  const c=S.Cloud,local=c.Hybrid&&c.LocalReady;
+  const title=S.Paused?'Проверка приостановлена':c.Busy?'Загружаем данные аукциона':local&&S.Busy?'Проверяем продажи и лоты':c.Error?'Облако недоступно':c.LastSync&&!c.Fresh?'Ждём свежие цены':c.LastSync?'Нет подходящих предметов':'Подключаемся к облаку';
+  const info=S.Paused?'Нажми «Продолжить», чтобы снова получать цены.':cloudNotice()||(c.Fresh?'В облаке свежих предметов '+c.Fresh+' из '+c.Total+'. Проверь условия ликвидности в настройках.':'Загружаем список наблюдения.');
+  const detail=S.Paused?'':local?' На этом устройстве проверяется каталог из '+cash(S.Total)+' предметов.':c.Next?' Следующая попытка в '+compactTime(c.Next)+'.':'';
+  const act=S.Paused?'<button class="primary" data-act="resume">Продолжить</button>':c.Busy?'':'<button class="primary" data-act="syncCloud">Обновить из облака</button>';
+  panelMessage(title,esc(info+detail),act+'<button class="subtle" data-act="status">Статус проверки</button>');return
+ }
  if(!S.Rows.length){panelMessage(S.Paused?'Проверка приостановлена':S.Rate.ConnectivityIssue?'Ждём ответа EXBO':S.Checked<S.Total?'Проверяем ликвидность':'Нет подходящих предметов',S.Paused?'Возобнови сбор в разделе «Статус проверки».':S.Checked<S.Total?'Список заполняется после проверки продаж и лотов. Устаревшие цены скрыты.':'Открой настройки и проверь пороги ликвидности.','<button class="subtle" data-act="status">Статус проверки</button>');return}
  let r=active();
  if(!r){
@@ -362,15 +385,37 @@ function show(title,html,kind){
 function close(){modal='';$('#dialog').close()}
 $('#dialog').addEventListener('close',()=>{modal='';$('#modal').innerHTML=''});
 $('#dialog').addEventListener('click',e=>{if(e.target===$('#dialog'))close()});
+function cloudSummary(){
+ const c=S.Cloud;
+ if(!c)return '';
+ const hint=c.Hybrid?'В облаке проверяется список из Telegram. Ноутбук проверяет остальной каталог и подхватывает устаревшие позиции.':'Список наблюдения обновляется в облаке. Приложение загружает готовые цены.';
+ const next=S.Paused?'На паузе':c.Busy?'Загружаем…':compactTime(c.Next);
+ const note=cloudNotice();
+ return `<h3>${c.Hybrid?'Облако и ноутбук':'Облачный сбор'}</h3>
+ <div class="summary">
+  ${pair('Свежие проверки в облаке',cash(c.Fresh)+' / '+cash(c.Total),c.Fresh?'plus':'')}
+  ${pair('Последние цены EXBO',stamp(c.NewestLots))}
+  ${pair('Снимок опубликован',stamp(c.ExportedAt))}
+  ${pair('Получен на этом устройстве',compactTime(c.LastSync))}
+  ${pair('Успешных загрузок',cash(c.Successes)+' / '+cash(c.Requests))}
+  ${pair('Следующая проверка',next)}
+ </div>
+ ${note?`<p class="caution">${esc(note)}</p>`:''}
+ <p>${hint} Проверка обновлений каждые ${duration(c.Interval)}. Облако запрашивает цены по расписанию, возможны задержки. Цены старше 20 минут скрыты.</p>
+ ${!S.Paused?`<button class="subtle" data-act="syncCloud" ${c.Busy?'disabled':''}>${icon('refresh')}${c.Busy?'Загрузка…':'Обновить из облака'}</button>`:''}`;
+}
 function statusBody(){
  if(!S.Ready)return '<p>Для проверки лотов подключи приложение EXBO. Текущий регион — '+esc(S.Config.Region)+'.</p><div class="modalActions"><button class="subtle" data-act="settings">Настройки</button><button class="primary" data-act="connect">Подключить EXBO</button></div>';
- const g=S.Rate,expired=g.Reset<S.Now*1000;
+ const g=S.Rate,expired=g.Reset<S.Now*1000,c=S.Cloud;
+ if(c&&!c.Hybrid)return cloudSummary()+`<div class="modalActions"><button class="subtle" data-act="settings">Настройки</button><button class="primary" data-act="${S.Paused?'resume':'pause'}">${S.Paused?'Продолжить':'Пауза'}</button></div>`;
  return `<p>${S.Ready?'Данные аукциона STALZONE для региона '+S.Config.Region+'.':'Подключение не настроено.'} Интерфейс обновляется каждые 4 секунды. Время проверки лотов зависит от квоты и ответа сервера.</p>
   <div class="summary">${pair('Проверено предметов',cash(S.Checked)+' / '+cash(S.Total))}
   <div class="meter"><div style="width:${100*S.Checked/Math.max(1,S.Total)}%"></div></div>
   ${pair('Изучено с начала наблюдения',cash(S.Cached??S.Checked))+pair('Скрыто устаревших снимков',cash(S.Stale||0))+pair('Ликвидных предметов',cash(S.Active),'plus')+pair('Ликвидных вариантов лота',cash(S.Rows.length))+pair('Проверяется сейчас',cash(S.Busy))+pair('Нет торгов / ошибки',cash(S.Skipped)+' / '+cash(S.Failed))}</div>
-  <h3>Скорость обновления</h3>
-  ${pair('Запросов за последние 60 с',g.Recent+' / '+g.PerMinute)+pair('Рабочий темп с запасом', (g.Target||g.PerMinute)+' запр./мин')}
+  ${cloudSummary()}
+  <h3>${c?'Запросы с ноутбука':'Скорость обновления'}</h3>
+  ${c&&!c.LocalReady?'<p class="caution">Ключи для локального сбора недоступны. Проверь их в настройках.</p>':''}
+  ${pair('Запросов за последние 60 с',g.Recent+' / '+(g.Target||g.PerMinute))+pair('Рабочий темп с запасом', (g.Target||g.PerMinute)+' запр./мин')}
   ${pair('Квота сервера',g.Limit?g.Limit+' ед.':'Уточняется')+pair('Расход за запрос',g.Cost+' ед.')+pair('Остаток с учётом очереди',g.Limit&&!expired?g.Remaining+' ед.':'—')}
   ${pair('Сброс квоты',!expired?compactTime(g.Reset/1000):'—')+pair('Паузы по HTTP 429',g.Throttled)+pair('Ошибок подряд',g.ConsecutiveErrors||0)+pair('Успешных повторов после обрыва',cash(g.Recovered||0))+pair('Ответов из кэша',g.CacheHits)+pair('Последний ответ API',compactTime(g.LastOK))}
   ${pair('Запросов в работе',g.Inflight||0)+pair('Резерв квоты',(g.Reserve||0)+' ед.')+pair('Чужой расход квоты',g.Foreign?g.Foreign+' запр./мин':'—')}
@@ -435,11 +480,11 @@ function settings(fees=false){
   <p>Сверь комиссию с игрой. Нулевой бюджет снимает ограничение по сумме. При нулевых целях в подборку попадёт любая прибыль от 1 ₽.</p>
   <div class="modalActions"><button type="button" class="subtle" data-act="close">Отмена</button><button class="primary">Сохранить</button></div>
   </form>
-  <details ${S.Ready?'':'open'}><summary>${S.Ready?'Заменить ключи EXBO':'Подключить EXBO'}</summary>
+  ${S.Cloud&&!S.Cloud.Hybrid?'<p>Источник данных — облако. Локальные ключи EXBO не используются.</p>':`<details ${S.Ready?'':'open'}><summary>${S.Ready?'Заменить ключи EXBO':'Подключить EXBO'}</summary>
     ${credentialFields()}
-  </details>`,'settings');
+  </details>`}`,'settings');
  if(fees)$('#configFee').focus();
- $('#credentials').onsubmit=submitKeys;
+ if($('#credentials'))$('#credentials').onsubmit=submitKeys;
  $('#options').onsubmit=async ev=>{
   ev.preventDefault();const c={...S.Config,Region:$('#configRegion').value};
   for(const field of ['Sales','Hours','FreshHours','Buyouts','Fee','Extra','Step','Budget','MinProfit','MinROI']) c[field]=Number($('#config'+field).value);
@@ -485,14 +530,15 @@ function info(kind){
 }
 async function action(act){
  if(act==='close')return close();
- if(act==='exit')return show('Завершить работу?',`<p>Сбор остановится. История и настройки останутся на этом компьютере.</p><div class="modalActions"><button class="subtle" data-act="close">Отмена</button><button class="primary" data-act="shutdown">Завершить</button></div>`,'exit');
+ if(act==='exit')return show('Завершить работу?',`<p>${S?.Cloud?'Обновление на этом устройстве остановится. Облачный сбор продолжится.':'Сбор остановится.'} История и настройки сохранятся.</p><div class="modalActions"><button class="subtle" data-act="close">Отмена</button><button class="primary" data-act="shutdown">Завершить</button></div>`,'exit');
  if(act==='shutdown'){await ctrl('exit');exit=true;close();document.body.innerHTML='<main class="card placeholder"><h1>Сбор остановлен</h1><p>Теперь эту вкладку можно закрыть.</p></main>';return}
  if(!S)return;
  if(act==='connect')return connectEXBO();
  if(act==='itemFeed'&&D)return go('events',D.Row.Key);
  if(act==='resetFeed')return go('events');
  if(act==='settings'||act==='fees')return settings(act==='fees');
- if(act==='status')return show('Подключение к EXBO',statusBody(),'status');
+ if(act==='status')return show(S.Cloud?'Обновление аукциона':'Подключение к EXBO',statusBody(),'status');
+ if(act==='syncCloud'){toast(await ctrl('refresh'));await sync(true);return}
  if(act==='pause'||act==='resume'){await ctrl(act);await sync(true);return}
  if(['help','data','forecast','formula','packs','demand'].includes(act))return info(act);
  if(act==='favorite'){
@@ -502,7 +548,7 @@ async function action(act){
   await ask('options',{...S.Config,Favorites:favorites});
   await sync(true);toast(favorites.includes(id)?'Предмет в избранном':'Предмет убран из избранного');return
  }
- if(act==='refresh'){
+ if(act==='refresh'&&D){
   if($('#dialog').open)close();
   const feedback=await ctrl('refresh',D.Row.ID);
   toast(feedback===true?'Предмет первый в очереди на проверку':feedback);return
