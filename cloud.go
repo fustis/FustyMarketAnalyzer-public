@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.5.1"
+const appVersion = "1.5.3"
 
 // Secrets are accepted from the environment for headless CI runs and never
 // written to disk. Local desktop runs keep using the protected credentials file.
@@ -186,6 +186,8 @@ type LatestItem struct {
 	Category    string       `json:"category"`
 	Pack        int64        `json:"pack"`
 	Variant     string       `json:"variant,omitempty"`
+	Quality     string       `json:"quality,omitempty"`
+	QualityRank int          `json:"quality_rank,omitempty"`
 	Ask         float64      `json:"ask"`
 	Median      float64      `json:"median"`
 	Mean        float64      `json:"mean"`
@@ -246,6 +248,7 @@ func buildLatest(st State, now int64) LatestFile {
 	for _, r := range st.Rows {
 		it := LatestItem{
 			Key: r.Key, ID: r.ID, Name: r.Name, Category: r.Cat, Pack: r.Pack, Variant: r.Variant,
+			Quality: r.Quality, QualityRank: r.QualityRank,
 			Ask: r.Ask, Median: r.Median, Mean: r.Mean, Min: r.Min, Max: r.Max,
 			Sales: r.Sales, Hours: r.Hours, Volume: r.Volume, Stock: r.Stock, Offers: r.Offers,
 			TotalLots: r.TotalLots, ReadLots: r.ReadLots, ChangePct: r.Change, Chart: r.Chart,
