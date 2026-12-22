@@ -136,6 +136,15 @@ main{padding-top:20px}
 .badge,.event,.warnDot{padding:5px 9px;border-radius:6px;background:#2a3036;color:#b1bac4;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;line-height:1.32}
 .badge.up,.event.sale{background:#283822;color:var(--lime)}
 .badge.down{background:#40282a}
+.qbadge{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;font-size:10.5px;font-weight:600;line-height:1.35;letter-spacing:.1px;vertical-align:middle;white-space:nowrap;background:#2a3036;color:#b1bac4}
+.qbadge.q-unordinary{background:#223a26;color:#8fe08a}
+.qbadge.q-special{background:#1d344d;color:#86befc}
+.qbadge.q-rare{background:#32254d;color:#c9a7ff}
+.qbadge.q-exclusive{background:#422d1b;color:#ffb26b}
+.qbadge.q-legendary{background:#4a1f1f;color:#ff9c8a}
+.qbadge.q-unique{background:#3d2247;color:#ff9df0}
+.itemDesc small .qbadge{margin-right:4px}
+.eyebrow .qbadge,.nameAndPack .qbadge{margin-left:6px}
 .event.lot{background:#233143;color:var(--blue)}
 .event.price{color:var(--warn);background:#352e25}
 .warnDot{background:#352e25;color:var(--warn);font-size:11px;padding:4px 7px}
@@ -420,3 +429,57 @@ dialog::backdrop{background:#05080bb0;backdrop-filter:blur(4px)}
 .stats b.xlong{font-size:clamp(11px,10.5cqi,21px)}
 @media(max-width:980px){.nameAndPack{gap:5px}.pack{font-size:11.5px;padding:3px 6px}}
 @media(max-width:470px){.packTable button{padding:8px}.packTable b{font-size:12px}.packTable button{font-size:11px}}
+
+/* Moscow auction sessions */
+#dayNight{border-top:1px solid var(--line);padding:12px 0 15px}
+.periodHead{font-size:12px;color:var(--soft);margin-bottom:11px}
+.periodHead button{font-weight:550;white-space:nowrap;min-height:23px}
+.periodHead svg,.periodTitle svg{width:15px;height:15px}
+.periodGrid{display:grid;grid-template-columns:1fr 1fr 1.18fr;gap:14px}
+.periodGrid>div+div{border-left:1px solid var(--line);padding-left:clamp(10px,1.35vw,22px)}
+.periodGrid.mini{grid-template-columns:1fr 1fr}
+.periodTitle,.periodDelta>span{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;line-height:1.55;font-weight:550}
+.periodTitle span,.periodDelta>span{color:var(--soft);font-size:11.5px}
+.periodGrid b{display:block;font-size:clamp(15px,1.2vw,20px);letter-spacing:-.3px;font-weight:620;line-height:1.4;margin:2px 0}
+.periodGrid small,small.periodDetail{color:var(--muted);font-size:11.5px;line-height:1.35;font-weight:400}
+small.periodDetail{display:block;margin-top:3px}
+.sun{color:#f3c477}
+.moon{color:#a7b5ff}
+.periodScenario{margin-top:12px}
+.timeTag{display:inline-flex;align-items:center;vertical-align:middle;gap:4px;margin-right:8px;font-size:11px}
+.timeTag .icon{width:14px;height:14px}
+.hourTitle{margin:18px 0 10px}
+.hourBars{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:2px;align-items:end;padding:12px 7px 25px;border:1px solid var(--line);border-radius:11px;background:var(--field)}
+.hourBars button{position:relative;display:flex;align-items:end;width:100%;height:100px;border-radius:4px;box-shadow:inset 0 -1px 0 var(--grid)}
+.hourBars button:hover,.hourBars button[aria-pressed=true]{background:var(--hover);outline:1px solid var(--soft);color:var(--text)}
+.hourBars i{border-radius:3px 3px 0 0;background:currentColor;opacity:.85;width:78%;pointer-events:none}
+.hourBars small{position:absolute;bottom:-19px;left:1px;font-size:10px;color:var(--soft)}
+.hourReadout{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding:12px 0 5px}
+.hourReadout span{font-size:12px;color:var(--soft)}
+.modalBody p.hoursNote{font-size:12px;margin:6px 0 14px}
+#periodFilters{display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;font-size:12px;color:var(--soft);margin:0 0 14px}
+#periodFilters label{display:flex;align-items:center;gap:7px;cursor:pointer}
+#periodFilters input{accent-color:var(--lime);margin:0;width:15px;height:15px}
+#periodCount{margin-left:auto}
+#periodFilters:not([hidden])+.fulltable{max-height:calc(100dvh - 340px)}
+#pagebar .segments{overflow:auto;max-width:100%}
+@media(max-width:1100px){
+ #pagebar{flex-wrap:wrap}
+ .timeTag{font-size:0;gap:0;margin-right:5px}
+ .periodGrid{gap:9px}
+ .periodTitle span{font-size:10px}
+ .periodGrid b{font-size:15px}
+}
+@media(max-width:640px){
+ .periodHead{font-size:11px;gap:5px}
+ .periodGrid{grid-template-columns:1fr 1fr}
+ .periodGrid>div.periodDelta{border:0;padding:0;grid-column:1/-1;display:flex;gap:4px 10px;align-items:center;flex-wrap:wrap}
+ .periodGrid>div.periodDelta b{font-size:13px}
+ .periodDelta>span,.periodTitle span{font-size:11px}
+ .periodGrid small{font-size:10.5px}
+ #periodFilters:not([hidden])+.fulltable{max-height:68dvh}
+ .modalBody .periodGrid>div+div{padding-left:9px}
+ .hourBars{gap:1px}
+ .periodGrid .periodTitle{gap:4px}
+ .periodHead svg{display:none}
+}
