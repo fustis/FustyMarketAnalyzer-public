@@ -2,13 +2,13 @@ name: auction-collect
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:
-      duration:
-        description: "Сколько времени собирать данные (по умолчанию 4m, не более 8m)"
+      minutes:
+        description: "Сколько минут работать циклом (1–345, по умолчанию 345)"
         required: false
-        default: "4m"
+        default: "345"
 
 concurrency:
   group: fusty-market-collect
@@ -20,7 +20,7 @@ permissions:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 355
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -62,49 +62,98 @@ jobs:
           echo "XDG_DATA_HOME=$RUNNER_TEMP/fusty-state" >> "$GITHUB_ENV"
           echo "FMA_STATE_DIR=$STATE" >> "$GITHUB_ENV"
 
-      - name: Collect auction data
+      - name: Run collection loop
         env:
           STALZONE_CLIENT_ID: ${{ secrets.STALZONE_CLIENT_ID }}
           STALZONE_CLIENT_SECRET: ${{ secrets.STALZONE_CLIENT_SECRET }}
-          COLLECT_DURATION: ${{ inputs.duration || '4m' }}
-        run: |
-          set -euo pipefail
-          DURATION="${COLLECT_DURATION:-4m}"
-          [[ "$DURATION" =~ ^[0-9]{1,2}[smh]$ ]] || { echo "duration must look like 4m or 30s" >&2; exit 2; }
-          ./build/fusty-market-analyzer -collect-for "$DURATION" -workers 3 -watchlist-only -max-requests 90
-
-      - name: Send Telegram alerts
-        if: ${{ always() }}
-        env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+          DATA_REPO: ${{ vars.DATA_REPO || 'fustis/FustyMarketAnalyzer-data' }}
+          RUN_MINUTES: ${{ inputs.minutes || '345' }}
         run: |
           set -euo pipefail
-          if [ -n "${FMA_STATE_DIR:-}" ] && [ -f "$FMA_STATE_DIR/latest.json" ]; then
-            python3 scripts/alerts.py \
-              --previous artifacts/previous-latest.json \
-              --current "$FMA_STATE_DIR/latest.json" \
-              --state artifacts/alert_state.json || echo "alerts step failed"
+          [[ "$RUN_MINUTES" =~ ^[0-9]{1,3}$ ]] || { echo "minutes must be 1..345" >&2; exit 2; }
+          if [ "$RUN_MINUTES" -lt 1 ] || [ "$RUN_MINUTES" -gt 345 ]; then
+            echo "minutes must be 1..345" >&2
+            exit 2
           fi
-
-      - name: Publish data snapshot
-        if: ${{ always() }}
-        run: |
-          set -euo pipefail
-          if [ -z "${FMA_STATE_DIR:-}" ] || [ ! -f "$FMA_STATE_DIR/latest.json" ]; then
-            echo "no fresh latest.json; keeping previous data snapshot"
-            exit 0
-          fi
-          cp "$FMA_STATE_DIR/market.db" data/market.db
-          rm -f data/market.db-wal data/market.db-shm
-          cp "$FMA_STATE_DIR/latest.json" data/latest.json
-          if [ -f "$FMA_STATE_DIR/app-sync.json.gz" ]; then cp "$FMA_STATE_DIR/app-sync.json.gz" data/app-sync.json.gz; fi
-          if [ -f "$FMA_STATE_DIR/watchlist.json" ]; then cp "$FMA_STATE_DIR/watchlist.json" data/watchlist.json; fi
-          if [ -f artifacts/alert_state.json ]; then cp artifacts/alert_state.json data/alert_state.json; fi
+          STATE="${FMA_STATE_DIR:?}"
+          mkdir -p artifacts
           cd data
           git config user.name "fusty-market-bot"
           git config user.email "fusty-market-bot@users.noreply.github.com"
-          git checkout --orphan "snapshot-${GITHUB_RUN_ID}"
-          git add -A
-          git commit -m "auction data snapshot $(date -u +%FT%TZ)" || true
-          git push --force origin "HEAD:main"
+          cd ..
+          START=$(date +%s)
+          DEADLINE=$((START + RUN_MINUTES * 60))
+          CYCLE=0
+
+          publish() {
+            local label="$1"
+            local branch="snapshot-${GITHUB_RUN_ID}-${label}"
+            (
+              cd data
+              git checkout --orphan "$branch" >/dev/null 2>&1 || true
+              git add -A
+              git commit -m "auction data snapshot $(date -u +%FT%TZ) ${label}" >/dev/null || true
+              git push --force origin "HEAD:main" >/dev/null
+            )
+          }
+
+          while :; do
+            NOW=$(date +%s)
+            [ "$NOW" -ge "$DEADLINE" ] && break
+            CYCLE=$((CYCLE + 1))
+
+            ./build/fusty-market-analyzer -collect-for 35s -workers 3 -watchlist-only -max-requests 45 || echo "collect cycle $CYCLE failed"
+
+            if [ -f "$STATE/latest.json" ]; then
+              python3 scripts/alerts.py \
+                --previous artifacts/previous-latest.json \
+                --current "$STATE/latest.json" \
+                --state artifacts/alert_state.json || echo "alerts cycle $CYCLE failed"
+              cp "$STATE/latest.json" data/latest.json
+            fi
+            if [ -f "$STATE/app-sync.json.gz" ]; then
+              cp "$STATE/app-sync.json.gz" data/app-sync.json.gz
+            fi
+            if [ -f artifacts/alert_state.json ]; then
+              cp artifacts/alert_state.json data/alert_state.json
+            fi
+
+            # Preserve watchlist changes made by the Telegram bot while the loop is running.
+            if curl -fsSL -m 20 \
+              -H "Authorization: Bearer ${DATA_REPO_TOKEN}" \
+              -H "Accept: application/vnd.github.raw+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "User-Agent: fusty-market-bot" \
+              "https://api.github.com/repos/${DATA_REPO}/contents/watchlist.json?ref=main" \
+              -o data/watchlist.json.new; then
+              mv data/watchlist.json.new data/watchlist.json
+              cp data/watchlist.json "$STATE/watchlist.json"
+            else
+              rm -f data/watchlist.json.new
+            fi
+
+            if [ $((CYCLE % 30)) -eq 0 ]; then
+              cp "$STATE/market.db" data/market.db
+              rm -f data/market.db-wal data/market.db-shm
+            fi
+
+            publish "cycle-${CYCLE}" || echo "publish cycle $CYCLE failed"
+
+            if [ -f "$STATE/latest.json" ]; then
+              cp "$STATE/latest.json" artifacts/previous-latest.json
+            fi
+
+            NOW=$(date +%s)
+            NEXT=$(( (NOW / 60 + 1) * 60 ))
+            SLEEP=$((NEXT - NOW))
+            if [ "$SLEEP" -gt 0 ] && [ "$NEXT" -lt "$DEADLINE" ]; then
+              sleep "$SLEEP"
+            fi
+          done
+
+          cp "$STATE/market.db" data/market.db
+          rm -f data/market.db-wal data/market.db-shm
+          publish "final" || true
