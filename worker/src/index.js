@@ -67,11 +67,6 @@ function encodePath(path) {
 
 async function fetchDataFile(env, path) {
   const { repo, branch, token } = repoConfig(env);
-  const url = `https://raw.githubusercontent.com/${repo}/${branch}/${encodePath(path)}`;
-  const headers = { "User-Agent": "fusty-market-bot" };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  let res = await fetch(url, { headers });
-  if (res.ok) return res;
   const apiUrl = `${GH_API}/repos/${repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(branch)}`;
   const apiHeaders = {
     Accept: "application/vnd.github.raw+json",
@@ -79,7 +74,12 @@ async function fetchDataFile(env, path) {
     "User-Agent": "fusty-market-bot",
   };
   if (token) apiHeaders.Authorization = `Bearer ${token}`;
-  res = await fetch(apiUrl, { headers: apiHeaders });
+  let res = await fetch(apiUrl, { headers: apiHeaders, cf: { cacheTtl: 0 } });
+  if (res.ok) return res;
+  const url = `https://raw.githubusercontent.com/${repo}/${branch}/${encodePath(path)}?t=${Date.now()}`;
+  const headers = { "User-Agent": "fusty-market-bot" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  res = await fetch(url, { headers, cf: { cacheTtl: 0 } });
   return res;
 }
 
