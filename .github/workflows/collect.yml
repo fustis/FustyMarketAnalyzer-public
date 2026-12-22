@@ -1,0 +1,110 @@
+name: auction-collect
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: "Сколько времени собирать данные (по умолчанию 4m, не более 8m)"
+        required: false
+        default: "4m"
+
+concurrency:
+  group: fusty-market-collect
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout private data repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DATA_REPO || 'fustis/FustyMarketAnalyzer-data' }}
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          ref: main
+          path: data
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build headless collector
+        env:
+          CGO_ENABLED: "0"
+        run: go build -buildvcs=false -trimpath -ldflags="-s -w" -o build/fusty-market-analyzer .
+
+      - name: Prepare data directory
+        run: |
+          set -euo pipefail
+          STATE="$RUNNER_TEMP/fusty-state/FustyMarketAnalyzer"
+          mkdir -p "$STATE" artifacts
+          if [ -f data/market.db ]; then
+            cp data/market.db "$STATE/market.db"
+            if [ -f data/market.db-wal ]; then cp data/market.db-wal "$STATE/market.db-wal"; fi
+            if [ -f data/market.db-shm ]; then cp data/market.db-shm "$STATE/market.db-shm"; fi
+          fi
+          if [ -f data/watchlist.json ]; then cp data/watchlist.json "$STATE/watchlist.json"; fi
+          if [ -f data/latest.json ]; then cp data/latest.json artifacts/previous-latest.json; fi
+          if [ -f data/alert_state.json ]; then cp data/alert_state.json artifacts/alert_state.json; fi
+          echo "XDG_DATA_HOME=$RUNNER_TEMP/fusty-state" >> "$GITHUB_ENV"
+          echo "FMA_STATE_DIR=$STATE" >> "$GITHUB_ENV"
+
+      - name: Collect auction data
+        env:
+          STALZONE_CLIENT_ID: ${{ secrets.STALZONE_CLIENT_ID }}
+          STALZONE_CLIENT_SECRET: ${{ secrets.STALZONE_CLIENT_SECRET }}
+          COLLECT_DURATION: ${{ inputs.duration || '4m' }}
+        run: |
+          set -euo pipefail
+          DURATION="${COLLECT_DURATION:-4m}"
+          [[ "$DURATION" =~ ^[0-9]{1,2}[smh]$ ]] || { echo "duration must look like 4m or 30s" >&2; exit 2; }
+          ./build/fusty-market-analyzer -collect-for "$DURATION" -workers 3 -watchlist-only -max-requests 90
+
+      - name: Send Telegram alerts
+        if: ${{ always() }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${FMA_STATE_DIR:-}" ] && [ -f "$FMA_STATE_DIR/latest.json" ]; then
+            python3 scripts/alerts.py \
+              --previous artifacts/previous-latest.json \
+              --current "$FMA_STATE_DIR/latest.json" \
+              --state artifacts/alert_state.json || echo "alerts step failed"
+          fi
+
+      - name: Publish data snapshot
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FMA_STATE_DIR:-}" ] || [ ! -f "$FMA_STATE_DIR/latest.json" ]; then
+            echo "no fresh latest.json; keeping previous data snapshot"
+            exit 0
+          fi
+          cp "$FMA_STATE_DIR/market.db" data/market.db
+          rm -f data/market.db-wal data/market.db-shm
+          cp "$FMA_STATE_DIR/latest.json" data/latest.json
+          if [ -f "$FMA_STATE_DIR/app-sync.json.gz" ]; then cp "$FMA_STATE_DIR/app-sync.json.gz" data/app-sync.json.gz; fi
+          if [ -f "$FMA_STATE_DIR/watchlist.json" ]; then cp "$FMA_STATE_DIR/watchlist.json" data/watchlist.json; fi
+          if [ -f artifacts/alert_state.json ]; then cp artifacts/alert_state.json data/alert_state.json; fi
+          cd data
+          git config user.name "fusty-market-bot"
+          git config user.email "fusty-market-bot@users.noreply.github.com"
+          git checkout --orphan "snapshot-${GITHUB_RUN_ID}"
+          git add -A
+          git commit -m "auction data snapshot $(date -u +%FT%TZ)" || true
+          git push --force origin "HEAD:main"

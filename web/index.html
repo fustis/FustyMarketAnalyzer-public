@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101215">
+  <meta name="color-scheme" content="dark">
+  <title>Fusty's Market Analyzer · STALZONE</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/charts.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="topinner">
+      <button class="brand" data-nav="market" aria-label="Fusty’s Market Analyzer, главная">
+        <img src="/mark.svg" alt="" width="34" height="34">
+        <span>Fusty’s <b>Market</b><small>ANALYZER</small></span>
+      </button>
+      <nav id="nav" aria-label="Разделы">
+        <button data-nav="market" class="active"><i data-i="graph"></i>Аукцион</button>
+        <button data-nav="flip"><i data-i="exchange"></i>Перепродажа <span id="profitCount"></span></button>
+        <button data-nav="signals"><i data-i="pulse"></i>Сигналы</button>
+        <button data-nav="events"><i data-i="list"></i>Лента</button>
+      </nav>
+      <div class="tools">
+        <button class="apiLabel" id="statusButton" data-act="status"><i class="dot"></i><span id="conn">Связь с EXBO</span><em id="region">RU</em></button>
+        <button class="ico" data-act="settings" title="Настройки" aria-label="Настройки"><i data-i="gear"></i></button>
+      </div>
+    </div>
+  </header>
+  <div id="warning" class="warning" hidden></div>
+  <main>
+    <div class="layout" id="market">
+      <aside class="card side">
+        <div class="sidehead">
+          <div class="between"><h2>Ликвидные <small class="counter" id="nRows">0</small></h2>
+          <button class="ico" data-act="settings" title="Пороги ликвидности" aria-label="Пороги ликвидности"><i data-i="filter"></i></button></div>
+          <div class="search"><i data-i="search"></i><input id="query" type="search" placeholder="Предмет или ID" aria-label="Поиск по названию или ID" autocomplete="off"><kbd>/</kbd></div>
+          <div class="between listfilter">
+            <div class="segments" id="listTabs"><button data-list="all" class="active">Все</button><button data-list="star"><i data-i="star"></i>Избранное</button></div>
+            <label class="sort"><i data-i="sort"></i><select id="sort" aria-label="Порядок сортировки"><option value="sales">По сделкам</option><option value="volume">По объёму</option><option value="cheap">Дешевле</option><option value="expensive">Дороже</option><option value="profit">По прибыли</option><option value="name">А – Я</option></select></label>
+          </div>
+        </div>
+        <div id="items" class="items"></div>
+        <button class="sidefoot" data-act="status">
+          <div class="between"><span id="progressLabel">Проверка рынка</span><b id="progressCount"></b></div>
+          <div class="meter"><div id="progressBar"></div></div>
+          <div class="between"><span id="speed"></span><span class="link">Статус API ↗</span></div>
+        </button>
+      </aside>
+      <section id="workspace">
+        <div id="loading" class="card placeholder"><div class="loader"></div><h2>Проверяем продажи</h2><p>Данные поступают от аукциона STALZONE.</p></div>
+        <div id="content" hidden>
+          <div class="card overview">
+            <div id="itemTitle" class="itemtitle"></div>
+            <div id="stats" class="stats"></div>
+            <div class="chartHead">
+              <div class="legend"><button data-series="Median" class="active"><span></span>Медиана</button><button data-series="Mean"><span></span>Средняя</button><span class="volLegend">Объём</span></div>
+              <div class="segments periods" id="periods"><button data-span="1h">1 ч</button><button data-span="6h">6 ч</button><button data-span="24h" class="active">24 ч</button><button data-span="7d">7 д</button><button data-span="30d">30 д</button></div>
+            </div>
+            <div class="chart" id="chart"><div id="plot"></div><div id="tooltip" hidden></div></div>
+            <div class="underChart" id="underChart"></div>
+          </div>
+          <div class="below">
+            <section class="card book">
+              <div class="booktop between"><div class="tabs"><button class="active" data-book="lots">Лоты <span id="offerCount"></span></button><button data-book="sales">Сделки</button></div><button class="ico" data-act="data" aria-label="Полнота данных" title="Полнота данных"><i data-i="info"></i></button></div>
+              <div id="bookdata" class="scrollTable"></div>
+              <div id="bookTip"></div>
+            </section>
+            <section id="calculator" class="card calc">
+              <div class="between"><h2><i data-i="calc"></i>Расчёт сделки</h2><button class="ico" data-act="fees" aria-label="Настроить комиссию" title="Комиссия и шаг"><i data-i="filter"></i></button></div>
+              <div class="segments mode"><button class="active" data-mode="flip">Перепродать</button><button data-mode="sell">Мой лот</button></div>
+              <div id="calcBody"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+    </div>
+    <section id="secondary" hidden>
+      <div class="sectionhead">
+        <div><h1 id="pageTitle"></h1><p id="subtitle"></p></div>
+        <div class="actions"><button class="subtle" data-act="help"><i data-i="info"></i>Как считаем</button><button class="subtle" data-act="settings"><i data-i="filter"></i>Настройки</button></div>
+      </div>
+      <div id="pagebar"></div>
+      <div class="card fulltable" id="page"></div>
+      <p class="note" id="footnote"></p>
+    </section>
+    <footer><span>Fusty’s Market Analyzer <b>·</b> STALZONE <b>·</b> <span id="footTime"></span></span>
+      <div><button data-act="help">Методика</button><button data-act="status">Подключение</button><button data-act="exit">Завершить работу</button></div>
+    </footer>
+  </main>
+  <dialog id="dialog" aria-labelledby="modalHeading"><div id="modal"></div></dialog>
+  <div id="toast" role="status" hidden></div>
+</body></html>

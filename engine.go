@@ -1,0 +1,604 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type meta struct {
+	due, checked, attempt                      int64
+	busy, verified, skip, fail, priority, warm bool
+	rows                                       []Row
+}
+type App struct {
+	mu                     sync.RWMutex
+	db                     *Storage
+	src                    *Source
+	dir                    string
+	cfg                    Config
+	order                  []Item
+	items                  map[string]Item
+	status                 map[string]*meta
+	paused, enabled        bool
+	cloudOnly              bool
+	warning, focus         string
+	lastError, lastSuccess int64
+	changes                uint64
+	opened                 sync.Once
+	round                  uint64
+	workers                sync.WaitGroup
+	ctx                    context.Context
+	stop                   context.CancelFunc
+	fetchCtx               context.Context
+	cancelFetch            context.CancelFunc
+}
+
+func newApp(dir string, db *Storage, src *Source) (*App, error) {
+	c, err := db.options()
+	if err != nil {
+		return nil, err
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	a := &App{db: db, src: src, dir: dir, cfg: c, ctx: ctx, stop: stop, enabled: src.auth.ready()}
+	a.fetchCtx, a.cancelFetch = context.WithCancel(ctx)
+	err = a.load()
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	return a, nil
+}
+func metaFor(s Snapshot, item Item, c Config, now int64) *meta {
+	rows := rowsFor(s, item, c, now)
+	return &meta{due: s.Next, checked: s.Checked, attempt: s.Checked, verified: s.Checked > 0 && (s.Failure == "" || s.Failure == "Не торгуется"), skip: s.Failure == "Не торгуется", fail: s.Failure != "" && s.Failure != "Не торгуется", rows: rows}
+}
+
+// Caller holds mu if workers are active.
+func (a *App) load() error {
+	now := timestamp()
+	a.order, a.items = catalog(a.cfg.Region)
+	a.status = map[string]*meta{}
+	for _, it := range a.order {
+		a.status[it.ID] = &meta{}
+	}
+	return a.db.all(a.cfg.Region, func(s Snapshot) {
+		// Older builds stored a server-wide 429 pause as an item failure.
+		// It says nothing about the item, so treat it as never checked.
+		if s.Failure == "Пауза по лимиту EXBO" {
+			s.Failure = ""
+		}
+		if it, ok := a.items[s.ID]; ok {
+			if outdated(s, it) {
+				a.status[it.ID] = &meta{}
+				return
+			}
+			s.normalize(now)
+			m := metaFor(s, it, a.cfg, now)
+			if m.due <= now && now-s.Checked > 1200 && !m.skip {
+				m.verified = false
+			}
+			m.warm = s.LotChecked > 0 && now-s.LotChecked < 7*day && !m.verified
+			if (len(m.rows) > 0 || s.LotChecked > 0 && now-s.LotChecked < 1200) && m.due > now+90 {
+				m.due = now
+			}
+			if m.fail || (s.LotChecked == 0 && m.verified && s.TotalHistory > 10000 && !m.skip && now-s.Checked < 1200 && slices.Contains(priority, it.ID)) {
+				m.due = now
+			}
+			a.status[it.ID] = m
+		}
+	})
+}
+
+// Called under mu. A pause cancels queued and in-flight calls together.
+func (a *App) setPaused(paused bool) {
+	a.paused = paused
+	if paused {
+		a.cancelFetch()
+	} else if a.fetchCtx.Err() != nil {
+		a.fetchCtx, a.cancelFetch = context.WithCancel(a.ctx)
+	}
+}
+func (a *App) configure(c Config) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c.Region = strings.ToUpper(c.Region)
+	if !c.valid() {
+		return errors.New("проверьте границы полей настроек")
+	}
+	for _, id := range c.Favorites {
+		if !safeID.MatchString(id) {
+			return errors.New("проверьте избранное")
+		}
+	}
+	if err := a.db.setOptions(c); err != nil {
+		return errors.New("не удалось сохранить настройки")
+	}
+	old := a.cfg
+	a.cfg = c
+	a.changes++
+	if old.Region != c.Region {
+		a.focus = ""
+		a.cancelFetch()
+		a.fetchCtx, a.cancelFetch = context.WithCancel(a.ctx)
+		return a.load()
+	}
+	thresholds := old.Sales != c.Sales || old.Buyouts != c.Buyouts || old.FreshHours != c.FreshHours || old.Hours != c.Hours
+	if old.Step == c.Step && old.Fee == c.Fee && old.Extra == c.Extra && old.Budget == c.Budget && old.MinProfit == c.MinProfit && old.MinROI == c.MinROI && !thresholds {
+		return nil
+	}
+	now := timestamp()
+	for id, m := range a.status {
+		if !m.verified || m.skip {
+			continue
+		}
+		if len(m.rows) > 0 || thresholds {
+			snap, err := a.db.one(c.Region, id)
+			if err != nil {
+				continue
+			}
+			if outdated(snap, a.items[id]) {
+				m.due = now
+				continue
+			}
+			m.rows = rowsFor(snap, a.items[id], c, now)
+			if thresholds {
+				m.due = min(m.due, now+25)
+			}
+		}
+	}
+	return nil
+}
+func (a *App) start(n int) {
+	for range n {
+		a.workers.Add(1)
+		go func() { defer a.workers.Done(); a.loop() }()
+	}
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		ticks := time.NewTicker(60 * time.Second)
+		persist := time.NewTicker(5 * time.Second)
+		defer persist.Stop()
+		defer ticks.Stop()
+		for {
+			select {
+			case <-a.ctx.Done():
+				return
+			case <-persist.C:
+				_ = a.src.rate.save(a.dir)
+			case <-ticks.C:
+				a.age()
+			}
+		}
+	}()
+}
+func (a *App) close() {
+	a.stop()
+	a.workers.Wait()
+	_ = a.db.checkpoint()
+	a.db.db.Close()
+}
+func (a *App) age() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := timestamp()
+	for id, m := range a.status {
+		if len(m.rows) == 0 || m.busy {
+			continue
+		}
+		if s, err := a.db.one(a.cfg.Region, id); err == nil {
+			m.rows = rowsFor(s, a.items[id], a.cfg, now)
+		}
+	}
+	a.changes++
+}
+
+type task struct {
+	ctx            context.Context
+	slot           *meta
+	item           Item
+	cfg            Config
+	fast, selected bool
+}
+
+func (a *App) take() (task, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.paused || !a.enabled || a.ctx.Err() != nil {
+		return task{}, false
+	}
+	now := timestamp()
+	// Manual checks first. Rotate hot refreshes and discovery so neither queue starves.
+	var manual, hot, cold, warm, retry, fresh *Item
+	best := int64(-1 << 60)
+	for i := range a.order {
+		it := &a.order[i]
+		m := a.status[it.ID]
+		if m.busy {
+			continue
+		}
+		if m.priority {
+			manual = it
+			break
+		}
+		if m.due > now {
+			continue
+		}
+		if m.fail && (retry == nil || m.due < a.status[retry.ID].due) {
+			retry = it
+		}
+		if m.warm {
+			if warm == nil || slices.Contains(a.cfg.Favorites, it.ID) && !slices.Contains(a.cfg.Favorites, warm.ID) {
+				warm = it
+			}
+			continue
+		}
+		if len(m.rows) == 0 {
+			if !m.verified && !m.fail && (fresh == nil || m.due < a.status[fresh.ID].due) {
+				fresh = it
+			}
+			if cold == nil || (!m.verified && a.status[cold.ID].verified) ||
+				(m.verified == a.status[cold.ID].verified && m.due < a.status[cold.ID].due) {
+				cold = it
+			}
+		} else {
+			value := now - m.due
+			if a.focus == it.ID {
+				value += 600
+			} else if slices.Contains(a.cfg.Favorites, it.ID) {
+				value += 200
+			}
+			if value > best {
+				best = value
+				hot = it
+			}
+		}
+	}
+	selected := manual
+	if selected == nil {
+		// A fresh catalogue is filled in minutes if most tasks go to items
+		// never checked yet. Previously liquid items (warm) are restored
+		// first in turn, and refresh keeps some slots for current prices.
+		useRetry := retry != nil && a.round%8 == 4 && (fresh == nil || a.round%16 == 4)
+		switch {
+		case useRetry:
+			selected = retry
+		case warm != nil && (fresh == nil || a.round%2 == 0):
+			selected = warm
+		case fresh != nil && (a.round%4 != 3 || warm == nil && hot == nil):
+			selected = fresh
+		default:
+			if warm != nil && (cold == nil || !a.status[cold.ID].verified || a.round%4 != 3) {
+				cold = warm
+			}
+			discover := cold != nil && !a.status[cold.ID].verified
+			chooseCold := a.round%4 == 0 || discover && a.round%2 == 0 && best < 450
+			if cold != nil && (hot == nil || chooseCold && hot.ID != a.focus) {
+				selected = cold
+			} else {
+				selected = hot
+			}
+		}
+	}
+	if selected == nil {
+		return task{}, false
+	}
+	m := a.status[selected.ID]
+	m.busy = true
+	m.priority = false
+	m.attempt = now
+	a.round++
+	return task{a.fetchCtx, m, *selected, a.cfg, slices.Contains(a.cfg.Favorites, selected.ID), a.focus == selected.ID}, true
+}
+func (a *App) loop() {
+	for a.ctx.Err() == nil {
+		t, ok := a.take()
+		if !ok {
+			select {
+			case <-a.ctx.Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+			continue
+		}
+		a.work(t)
+	}
+}
+func makeEvents(old, s Snapshot, rows []Row, sales []Sale, lots []Lot) []Event {
+	out := []Event{}
+	now := timestamp()
+	for _, r := range rows {
+		base := Event{Pack: r.Pack, ID: r.ID, Name: r.Name, Variant: r.Variant, Time: now, Key: r.Key}
+		prev := 0.0
+		for _, l := range old.Lots {
+			if l.Amount == r.Pack && l.Variant == r.Variant && (prev == 0 || prev > l.Unit()) {
+				prev = l.Unit()
+			}
+		}
+		for i := len(sales) - 1; i >= 0; i-- {
+			x := sales[i]
+			if x.Amount != r.Pack || x.Variant != r.Variant {
+				continue
+			}
+			e := base
+			e.Kind = "sale"
+			e.Amount = x.Amount
+			e.At = x.Time
+			e.Total = x.Price
+			e.Price = x.Unit()
+			out = append(out, e)
+		}
+		for i := len(lots) - 1; i >= 0; i-- {
+			l := lots[i]
+			if l.Amount != r.Pack || l.Variant != r.Variant || l.End <= now || l.Start <= old.LotsAsOf-1800 {
+				continue
+			}
+			e := base
+			e.Kind = "lot"
+			e.Amount = l.Amount
+			e.At = l.Start
+			e.Total = l.Price
+			e.Price = l.Unit()
+			out = append(out, e)
+		}
+		if prev == 0 || r.Ask != prev {
+			e := base
+			e.Kind = "price"
+			e.Before = prev
+			e.Price = r.Ask
+			e.At = s.LotsAsOf
+			if prev == 0 {
+				e.Kind = "first"
+			}
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (a *App) work(t task) {
+	old, err := a.db.one(t.cfg.Region, t.item.ID)
+	if err != nil {
+		a.mu.Lock()
+		t.slot.busy = false
+		a.warning = "Не удалось прочитать локальную базу"
+		a.setPaused(true)
+		a.mu.Unlock()
+		return
+	}
+	if outdated(old, t.item) {
+		old = Snapshot{ID: t.item.ID}
+	}
+	s := old
+	s.ID = t.item.ID
+	s.VariantSchema = variantSchema
+	var sales []Sale
+	var lots []Lot
+	now := timestamp()
+	// When history is already fresh, priority items can receive a lot-only update.
+	skipHistory := old.Checked > 0 && now-old.Checked < 55 && qualified(old.Sales, t.cfg, now) && old.Failure == ""
+	if !skipHistory {
+		s, sales, err = a.src.readHistory(t.ctx, t.cfg.Region, t.item, s, t.cfg, t.fast || t.selected)
+	}
+	if err == nil && qualified(s.Sales, t.cfg, timestamp()) && t.ctx.Err() == nil {
+		s, lots, err = a.src.readLots(t.ctx, t.cfg.Region, t.item, s)
+	}
+	if a.ctx.Err() != nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if t.ctx.Err() != nil || t.cfg.Region != a.cfg.Region || a.status[t.item.ID] != t.slot {
+		t.slot.busy = false
+		return
+	}
+	now = timestamp()
+	if err != nil {
+		s.Retry = min(s.Retry+1, 6)
+		s.Next = now + min(int64(1800), int64(15)<<s.Retry)
+		transient := false
+		var marketErr *MarketError
+		if errors.As(err, &marketErr) {
+			switch marketErr.Code {
+			case 400:
+				if marketErr.Title == "Этот предмет недоступен на аукционе" {
+					s = Snapshot{ID: t.item.ID, Failure: "Не торгуется", Checked: now, Next: now + day}
+				} else {
+					s.Failure = err.Error()
+					s.Next = now + 4*hour
+					s.Checked = now
+				}
+			case 401, 403:
+				s.Failure = err.Error()
+				a.setPaused(true)
+			case 429, 503:
+				// A server-wide quota pause says nothing about this item.
+				// Keep its last confirmed rows visible and retry soon.
+				transient = true
+				s.Retry = max(0, s.Retry-1)
+				s.Next = now + 20
+			default:
+				s.Failure = err.Error()
+			}
+		} else {
+			s.Failure = err.Error()
+		}
+		if transient {
+			a.warning = err.Error()
+			a.lastError = now
+			newMeta := metaFor(s, t.item, a.cfg, now)
+			newMeta.attempt = now
+			newMeta.due = s.Next
+			a.status[t.item.ID] = newMeta
+			a.changes++
+			return
+		}
+		if s.Failure != "Не торгуется" {
+			a.warning = s.Failure
+			a.lastError = now
+		}
+	} else {
+		s.Retry = 0
+		s.Failure = ""
+		a.lastSuccess = now
+		if !a.paused && now-a.lastError > 60 {
+			a.warning = ""
+		}
+		if !qualified(s.Sales, a.cfg, now) {
+			// A quiet hour must not erase the existing chart. Never store price
+			// history for items that have never passed the activity test.
+			if s.LastLiquid == 0 && old.LotChecked > 0 {
+				s.LastLiquid = old.LotChecked
+			}
+			if s.LastLiquid == 0 || now-s.LastLiquid > 30*day {
+				s.Sales = nil
+				s.LastLiquid = 0
+			}
+			s.Lots = nil
+			s.LotChecked = 0
+			s.LotsAsOf = 0
+			s.Changes = nil
+			s.Next = now + 4*hour
+			if s.LastLiquid > now-day {
+				s.Next = now + 1800
+			}
+			if s.TotalHistory == 0 {
+				s.Next = now + 12*hour
+			}
+		} else {
+			// The API publishes auction changes with a delay of several
+			// minutes. Rows stay visible for 20 minutes, so a ten-minute
+			// refresh keeps the list full without spending the quota on
+			// re-reading every active item eight times too often. The open
+			// item and favorites are still refreshed much faster.
+			interval := int64(600)
+			if t.fast {
+				interval = 180
+			}
+			if t.selected {
+				interval = 30
+			}
+			s.Next = now + interval
+			s.LotDue = s.Next
+		}
+	}
+	s.ID = t.item.ID
+	newMeta := metaFor(s, t.item, a.cfg, now)
+	newMeta.attempt = now
+	events := makeEvents(old, s, newMeta.rows, sales, lots)
+	if err == nil && len(newMeta.rows) > 0 {
+		s.LastLiquid = now
+	}
+	if err == nil && len(newMeta.rows) == 0 && s.LotChecked > 0 {
+		s.Next = now + 1800
+		newMeta.due = s.Next
+	}
+	if len(newMeta.rows) > 0 && s.Changes == nil {
+		s.Changes = map[string]int64{}
+	}
+	for _, e := range events {
+		if e.Kind == "first" || e.Kind == "price" {
+			s.Changes[bucket(e.Variant, e.Pack)] = now
+		}
+	}
+	for i := range newMeta.rows {
+		row := &newMeta.rows[i]
+		row.Changed = s.Changes[bucket(row.Variant, row.Pack)]
+	}
+	if e := a.db.update(t.cfg.Region, s, events); e != nil {
+		a.warning = "Ошибка записи базы. Проверьте свободное место."
+		a.setPaused(true)
+	}
+	a.status[t.item.ID] = newMeta
+	a.changes++
+}
+
+type State struct {
+	Platform                                                              string
+	Config                                                                Config
+	Rate                                                                  RateInfo
+	Now, LastSuccess                                                      int64
+	Version                                                               uint64
+	Ready, Paused                                                         bool
+	Warning                                                               string
+	Total, Checked, Active, Busy, Skipped, Failed, Waiting, Cached, Stale int
+	Rows                                                                  []Row
+}
+
+func (a *App) state() State {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	st := State{Config: a.cfg, Rate: a.src.rate.state(), Now: timestamp(), Version: a.changes, Ready: a.enabled, Paused: a.paused, Warning: a.warning, LastSuccess: a.lastSuccess, Total: len(a.order), Rows: []Row{}}
+	st.Platform = runtime.GOOS
+	for _, m := range a.status {
+		if m.checked > 0 {
+			st.Cached++
+		}
+		if m.verified {
+			st.Checked++
+		}
+		if m.fail {
+			st.Failed++
+		}
+		if m.skip {
+			st.Skipped++
+		}
+		if m.busy {
+			st.Busy++
+		}
+		if m.priority || m.due <= st.Now && !m.busy {
+			st.Waiting++
+		}
+		if len(m.rows) > 0 {
+			if m.rows[0].Stale || st.Now-min(m.rows[0].LotsAsOf, m.rows[0].HistoryAsOf) > 20*60 {
+				st.Stale++
+				continue
+			}
+			st.Active++
+			st.Rows = append(st.Rows, m.rows...)
+		}
+	}
+	sort.Slice(st.Rows, func(i, j int) bool {
+		x, y := st.Rows[i], st.Rows[j]
+		if x.Stale != y.Stale {
+			return !x.Stale
+		}
+		if x.Sales != y.Sales {
+			return x.Sales > y.Sales
+		}
+		return x.Key < y.Key
+	})
+	return st
+}
+func (a *App) detail(key string, span int64) (Detail, error) {
+	a.mu.RLock()
+	region := a.cfg.Region
+	id, _, _ := strings.Cut(key, "|")
+	m, ok := a.status[id]
+	var row Row
+	if ok {
+		for _, r := range m.rows {
+			if r.Key == key && !r.Stale && timestamp()-min(r.LotsAsOf, r.HistoryAsOf) <= 20*60 {
+				row = r
+				break
+			}
+		}
+	}
+	if row.ID == "" {
+		a.mu.RUnlock()
+		return Detail{}, fmt.Errorf("предмет не проходит фильтр ликвидности")
+	}
+	snap, err := a.db.one(region, id)
+	a.mu.RUnlock()
+	if err != nil {
+		return Detail{}, err
+	}
+	return detailFor(snap, row, timestamp(), span), nil
+}

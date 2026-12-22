@@ -1,0 +1,222 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/index.js";
+
+const latest = {
+  version: 1,
+  region: "RU",
+  generated_at: 1797954000,
+  summary: { total: 10, checked: 10, active: 3, paused: false, warning: "" },
+  items: [
+    {
+      key: "m22k|#50", id: "m22k", name: "Водонос", pack: 50, variant: "",
+      ask: 480, median: 320, mean: 327.8, sales: 935, hours: 23, offers: 107, stock: 5350,
+      change_pct: 144.4, stale: false,
+      trend: { direction: "down", change_pct: 38.5, target: 376, projected_pct: -6, trials: 3, hits: 1, why: "оценка" },
+      trade: { qualifies: false, gain: -8800, roi: -18, cost: 20000, gross: 11200, qty: 50 },
+      reason: "Выкуп не окупается после комиссии",
+    },
+    {
+      key: "magma|Кач. 3 · +0#10", id: "magma", name: "Магма <тест>", pack: 10,
+      variant: "Кач. 3 · +0", ask: 1250000, median: 1524000, mean: 1500000, sales: 30,
+      hours: 12, offers: 6, stock: 12, change_pct: -18, stale: false,
+      trend: { direction: "up", change_pct: -25, target: 1400000, projected_pct: 6, trials: 2, hits: 1, why: "оценка" },
+      trade: { qualifies: true, gain: 9235, roi: 9.2, cost: 100000, gross: 114985, qty: 10, resell: 11498.5, sold_at_target: 5, recent_at_target: 5 },
+    },
+    {
+      key: "magma|Кач. 3 · +0#1", id: "magma", name: "Магма <тест>", pack: 1,
+      variant: "Кач. 3 · +0", ask: 130000, median: 152000, mean: 150000, sales: 25,
+      hours: 10, offers: 4, stock: 4, change_pct: -5, stale: false,
+      trend: { direction: "none", change_pct: 0, target: 0, projected_pct: 0, trials: 0, hits: 0, why: "" },
+      trade: null,
+    },
+  ],
+};
+
+const env = {
+  TELEGRAM_BOT_TOKEN: "123:TEST-TOKEN",
+  TELEGRAM_WEBHOOK_SECRET: "hook-secret",
+  TELEGRAM_ALLOWED_CHAT_ID: "777",
+  GITHUB_DATA_REPO: "fustis/FustyMarketAnalyzer-data",
+  GITHUB_DATA_BRANCH: "main",
+  GITHUB_DATA_TOKEN: "ghp_test",
+  APP_SYNC_TOKEN: "sync-secret",
+};
+
+const gzBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 1, 2, 3]);
+
+function mockFetch(state) {
+  return async (url, init = {}) => {
+    const u = String(url);
+    const method = init.method || "GET";
+    if (u.includes("/sendMessage")) {
+      state.sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (u.includes("/answerCallbackQuery")) {
+      state.callbacks.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (u.startsWith("https://raw.githubusercontent.com/")) {
+      if (u.endsWith("/latest.json")) {
+        return new Response(JSON.stringify(latest), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (u.endsWith("/app-sync.json.gz")) {
+        return new Response(gzBytes, { status: 200 });
+      }
+      if (u.endsWith("/watchlist.json")) {
+        if (!state.watchlist) return new Response("not found", { status: 404 });
+        return new Response(JSON.stringify(state.watchlist), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }
+    if (u.startsWith("https://api.github.com/repos/") && u.includes("/contents/watchlist.json")) {
+      if (method === "PUT") {
+        const body = JSON.parse(init.body);
+        const decoded = Buffer.from(body.content, "base64").toString("utf8");
+        state.watchlist = JSON.parse(decoded);
+        state.puts.push(body);
+        return new Response(JSON.stringify({ content: { sha: "new" } }), { status: 200 });
+      }
+      if (state.watchlist) {
+        return new Response(JSON.stringify({ sha: "abc" }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }
+    return new Response("unexpected " + u, { status: 500 });
+  };
+}
+
+function setup() {
+  const state = { sent: [], callbacks: [], puts: [], watchlist: null };
+  globalThis.fetch = mockFetch(state);
+  return state;
+}
+
+function tgUpdate(text, chatId = 777, userId = 777) {
+  return new Request("https://bot.example/telegram", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Telegram-Bot-Api-Secret-Token": "hook-secret",
+    },
+    body: JSON.stringify({ update_id: 1, message: { message_id: 1, text, chat: { id: chatId }, from: { id: userId } } }),
+  });
+}
+
+test("health", async () => {
+  setup();
+  const res = await worker.fetch(new Request("https://bot.example/health"), env);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, service: "fusty-market-bot" });
+});
+
+test("webhook secret is required", async () => {
+  const state = setup();
+  const req = new Request("https://bot.example/telegram", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "wrong" },
+    body: JSON.stringify({ message: { text: "/help", chat: { id: 777 }, from: { id: 777 } } }),
+  });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 403);
+  assert.equal(state.sent.length, 0);
+});
+
+test("strangers are ignored", async () => {
+  const state = setup();
+  const res = await worker.fetch(tgUpdate("/help", 999, 999), env);
+  assert.equal(res.status, 200);
+  assert.equal(state.sent.length, 0);
+});
+
+test("/help and /start", async () => {
+  const state = setup();
+  await worker.fetch(tgUpdate("/help"), env);
+  await worker.fetch(tgUpdate("/start"), env);
+  assert.equal(state.sent.length, 2);
+  assert.match(state.sent[0].text, /\/price/);
+  assert.equal(state.sent[0].chat_id, 777);
+  assert.equal(state.sent[0].parse_mode, "HTML");
+});
+
+test("/price finds item and formats metrics", async () => {
+  const state = setup();
+  await worker.fetch(tgUpdate("/price водонос"), env);
+  assert.equal(state.sent.length, 1);
+  const text = state.sent[0].text;
+  assert.match(text, /Водонос/);
+  assert.match(text, /Мин\. выкуп/);
+  assert.match(text, /479|480/);
+  assert.match(text, /возможен спад/);
+  assert.match(text, /задержка API/);
+});
+
+test("/price lists ambiguous matches and escapes HTML", async () => {
+  const state = setup();
+  await worker.fetch(tgUpdate("/price Магма"), env);
+  const text = state.sent[0].text;
+  assert.match(text, /Найдено: 2/);
+  assert.match(text, /&lt;тест&gt;/);
+  assert.doesNotMatch(text, /<тест>/);
+});
+
+test("/price supports id and missing item", async () => {
+  const state = setup();
+  await worker.fetch(tgUpdate("/price m22k"), env);
+  assert.match(state.sent[0].text, /Водонос/);
+  await worker.fetch(tgUpdate("/price нетакого"), env);
+  assert.match(state.sent[1].text, /Ничего не найдено/);
+});
+
+test("/top includes movers and profitable lots", async () => {
+  const state = setup();
+  await worker.fetch(tgUpdate("/top"), env);
+  const text = state.sent[0].text;
+  assert.match(text, /Топ движения/);
+  assert.match(text, /Водонос/);
+  assert.match(text, /Выгодные лоты/);
+  assert.match(text, /Магма/);
+});
+
+test("/status shows freshness and counts", async () => {
+  const state = setup();
+  await worker.fetch(tgUpdate("/status"), env);
+  const text = state.sent[0].text;
+  assert.match(text, /Статус сбора/);
+  assert.match(text, /Ликвидных позиций: 3/);
+  assert.match(text, /fustis\/FustyMarketAnalyzer-data/);
+});
+
+test("/watch and /unwatch update private watchlist", async () => {
+  const state = setup();
+  await worker.fetch(tgUpdate("/watch Водонос"), env);
+  assert.deepEqual(state.watchlist, ["m22k"]);
+  assert.equal(state.puts[0].branch, "main");
+  await worker.fetch(tgUpdate("/watch m22k"), env);
+  assert.deepEqual(state.watchlist, ["m22k"]);
+  await worker.fetch(tgUpdate("/unwatch Водонос"), env);
+  assert.deepEqual(state.watchlist, []);
+  assert.match(state.sent[2].text, /Убрано из избранного/);
+});
+
+test("/api/sync and /api/latest require bearer token", async () => {
+  setup();
+  for (const path of ["/api/sync", "/api/latest"]) {
+    const denied = await worker.fetch(new Request("https://bot.example" + path), env);
+    assert.equal(denied.status, 401);
+  }
+  const sync = await worker.fetch(
+    new Request("https://bot.example/api/sync", { headers: { Authorization: "Bearer sync-secret" } }),
+    env,
+  );
+  assert.equal(sync.status, 200);
+  assert.equal(sync.headers.get("Content-Type"), "application/gzip");
+  assert.deepEqual(new Uint8Array(await sync.arrayBuffer()), gzBytes);
+  const lat = await worker.fetch(
+    new Request("https://bot.example/api/latest", { headers: { Authorization: "Bearer sync-secret" } }),
+    env,
+  );
+  assert.equal(lat.status, 200);
+  assert.equal((await lat.json()).region, "RU");
+});
