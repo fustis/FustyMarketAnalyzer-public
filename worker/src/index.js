@@ -18,7 +18,51 @@ export default {
     }
     return json({ error: "not found" }, 404);
   },
+  async scheduled(event, env) {
+    await dispatchCollection(env);
+  },
 };
+
+async function dispatchCollection(env) {
+  const token = env.GITHUB_DISPATCH_TOKEN || "";
+  if (!token) return;
+  const repo = String(env.GITHUB_DISPATCH_REPO || "fustis/FustyMarketAnalyzer-public").trim();
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return;
+  const workflow = String(env.GITHUB_DISPATCH_WORKFLOW || "collect.yml").trim();
+  const ref = String(env.GITHUB_DISPATCH_REF || "main").trim();
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "fusty-market-bot",
+  };
+  try {
+    const runsRes = await fetch(
+      `${GH_API}/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=5`,
+      { headers },
+    );
+    if (runsRes.ok) {
+      const data = await runsRes.json();
+      const now = Date.now();
+      for (const run of data.workflow_runs || []) {
+        if (["in_progress", "queued", "waiting", "pending"].includes(run.status)) return;
+        const created = Date.parse(run.created_at || "");
+        if (Number.isFinite(created) && now - created < 8 * 60 * 1000) return;
+      }
+    }
+    const res = await fetch(
+      `${GH_API}/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
+      {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ ref }),
+      },
+    );
+    if (!res.ok && res.status !== 204) console.error("dispatch failed", res.status);
+  } catch (err) {
+    console.error("dispatch error", String(err?.message || "unknown"));
+  }
+}
 
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), {
