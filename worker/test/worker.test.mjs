@@ -58,13 +58,14 @@ function mockFetch(state) {
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
     if (u.startsWith("https://raw.githubusercontent.com/")) {
-      if (u.endsWith("/latest.json")) {
+      const pathname = new URL(u).pathname;
+      if (pathname.endsWith("/latest.json")) {
         return new Response(JSON.stringify(latest), { status: 200, headers: { "Content-Type": "application/json" } });
       }
-      if (u.endsWith("/app-sync.json.gz")) {
+      if (pathname.endsWith("/app-sync.json.gz")) {
         return new Response(gzBytes, { status: 200 });
       }
-      if (u.endsWith("/watchlist.json")) {
+      if (pathname.endsWith("/watchlist.json")) {
         if (!state.watchlist) return new Response("not found", { status: 404 });
         return new Response(JSON.stringify(state.watchlist), { status: 200 });
       }
