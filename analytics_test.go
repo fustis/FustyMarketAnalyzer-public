@@ -300,7 +300,9 @@ func TestDemandUsesSamePackAndIgnoresChartSpan(t *testing.T) {
 			s.Sales[i].Price = 9800
 		}
 	}
-	rows := rowsFor(s, itemTest, defaults(), anchor)
+	cfg := defaults()
+	cfg.MinROI = 0
+	rows := rowsFor(s, itemTest, cfg, anchor)
 	for _, r := range rows {
 		if r.Pack != 50 {
 			continue
