@@ -16,6 +16,10 @@ export default {
     if (url.pathname === "/api/latest" && request.method === "GET") {
       return handleLatest(request, env);
     }
+    if (url.pathname === "/api/dispatch" && request.method === "POST") {
+      if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
+      return json(await dispatchCollection(env));
+    }
     return json({ error: "not found" }, 404);
   },
   async scheduled(event, env) {
@@ -25,9 +29,9 @@ export default {
 
 async function dispatchCollection(env) {
   const token = env.GITHUB_DISPATCH_TOKEN || "";
-  if (!token) return;
+  if (!token) return { ok: true, skipped: "no token" };
   const repo = String(env.GITHUB_DISPATCH_REPO || "fustis/FustyMarketAnalyzer-public").trim();
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { ok: false, error: "bad repo" };
   const workflow = String(env.GITHUB_DISPATCH_WORKFLOW || "collect.yml").trim();
   const ref = String(env.GITHUB_DISPATCH_REF || "main").trim();
   const headers = {
@@ -45,9 +49,13 @@ async function dispatchCollection(env) {
       const data = await runsRes.json();
       const now = Date.now();
       for (const run of data.workflow_runs || []) {
-        if (["in_progress", "queued", "waiting", "pending"].includes(run.status)) return;
+        if (["in_progress", "queued", "waiting", "pending"].includes(run.status)) {
+          return { ok: true, skipped: "active run" };
+        }
         const created = Date.parse(run.created_at || "");
-        if (Number.isFinite(created) && now - created < 8 * 60 * 1000) return;
+        if (Number.isFinite(created) && now - created < 8 * 60 * 1000) {
+          return { ok: true, skipped: "recent run" };
+        }
       }
     }
     const res = await fetch(
@@ -58,9 +66,14 @@ async function dispatchCollection(env) {
         body: JSON.stringify({ ref }),
       },
     );
-    if (!res.ok && res.status !== 204) console.error("dispatch failed", res.status);
+    if (!res.ok && res.status !== 204) {
+      console.error("dispatch failed", res.status);
+      return { ok: false, status: res.status };
+    }
+    return { ok: true, dispatched: true };
   } catch (err) {
     console.error("dispatch error", String(err?.message || "unknown"));
+    return { ok: false, error: "dispatch error" };
   }
 }
 
