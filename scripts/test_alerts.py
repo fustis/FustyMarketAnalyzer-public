@@ -4,6 +4,9 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import contextlib
+import io
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import alerts  # noqa: E402
@@ -120,6 +123,26 @@ class AlertsTest(unittest.TestCase):
             with open(state, encoding="utf-8") as f:
                 saved = json.load(f)
             self.assertIn("cheap:magma|Кач. 3 · +0#1", saved)
+
+    def test_cooldown_only_after_delivery_and_no_private_keys_in_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            prev, cur, state = [os.path.join(d, name) for name in ("prev", "cur", "state")]
+            entries = [item(key=f"private-{i}", change_pct=30+i) for i in range(3)]
+            for path, obj in ((prev, current([item()])), (cur, current(entries))):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(obj, f)
+            log = io.StringIO()
+            with mock.patch.dict(os.environ, TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="test"), \
+                    mock.patch.object(alerts, "MAX_PER_RUN", 2), \
+                    mock.patch.object(alerts, "send_telegram", side_effect=[True, False]), \
+                    mock.patch.object(alerts.time, "sleep"), \
+                    contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                rc = alerts.main(["--previous", prev, "--current", cur, "--state", state,
+                                  "--now", "1797954000"])
+            self.assertNotEqual(rc, 0)
+            self.assertNotIn("private-", log.getvalue())
+            with open(state, encoding="utf-8") as f:
+                self.assertEqual(list(json.load(f)), ["move:private-2:up"])
 
     def test_formats(self):
         self.assertEqual(alerts.rub(9235), "9 235 ₽")

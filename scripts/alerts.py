@@ -264,13 +264,21 @@ def main(argv=None):
     state = load_json(args.state) if args.state else None
     if not isinstance(state, dict):
         state = {}
-    alerts, state = build_alerts(previous, current, state, now)
-    if args.state:
+    # Planning may generate more candidates than can be sent in this run.
+    # Only a successfully delivered message starts its cooldown.
+    alerts, candidates = build_alerts(previous, current, dict(state), now)
+    prune(state, now)
+
+    def save_state():
+        if not args.state:
+            return
         tmp = args.state + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, args.state)
+
     if not alerts:
+        save_state()
         print("alerts: none")
         return 0
     if len(alerts) > MAX_PER_RUN:
@@ -281,22 +289,23 @@ def main(argv=None):
     api_base = os.environ.get("TELEGRAM_API_BASE", "https://api.telegram.org")
     sent = 0
     for alert in alerts:
-        print(f"alert: {alert['key']}")
         if args.dry_run:
+            print(f"alert: {alert['key']}")
             print(alert["text"])
             print("---")
-            sent += 1
-            continue
-        if not token or not chat_id:
+        elif not token or not chat_id:
             print("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing", file=sys.stderr)
             return 2
-        if send_telegram(token, chat_id, alert["text"], api_base):
-            sent += 1
+        elif not send_telegram(token, chat_id, alert["text"], api_base):
+            print("alert not sent, will retry next run", file=sys.stderr)
+            break
+        state[alert["key"]] = candidates[alert["key"]]
+        save_state()
+        sent += 1
+        if not args.dry_run:
             time.sleep(1.05)
-        else:
-            print(f"alert not sent: {alert['key']}", file=sys.stderr)
     print(f"alerts sent: {sent}/{len(alerts)}")
-    return 0
+    return 0 if sent == len(alerts) else 1
 
 
 if __name__ == "__main__":

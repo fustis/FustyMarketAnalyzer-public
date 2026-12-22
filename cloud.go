@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.5.0"
+const appVersion = "1.5.1"
 
 // Secrets are accepted from the environment for headless CI runs and never
 // written to disk. Local desktop runs keep using the protected credentials file.
@@ -116,6 +116,7 @@ type SyncBundle struct {
 	Version    int        `json:"version"`
 	Region     string     `json:"region"`
 	ExportedAt int64      `json:"exported_at"`
+	IDs        []string   `json:"ids,omitempty"`
 	Snapshots  []Snapshot `json:"snapshots"`
 }
 
@@ -331,7 +332,7 @@ func exportSyncBundle(dir string, db *Storage, st State, now int64) error {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	bundle := SyncBundle{Version: 1, Region: st.Config.Region, ExportedAt: now, Snapshots: make([]Snapshot, 0, len(ids))}
+	bundle := SyncBundle{Version: 1, Region: st.Config.Region, ExportedAt: now, IDs: ids, Snapshots: make([]Snapshot, 0, len(ids))}
 	for _, id := range ids {
 		s, err := db.one(st.Config.Region, id)
 		if err != nil {
@@ -353,7 +354,7 @@ func mergeSyncBundle(db *Storage, b SyncBundle, now int64) (int, error) {
 	if !map[string]bool{"RU": true, "EU": true, "NA": true, "SEA": true, "NEA": true}[b.Region] {
 		return 0, errors.New("неизвестный регион в облачных данных")
 	}
-	if len(b.Snapshots) > 5000 {
+	if len(b.Snapshots) > 5000 || len(b.IDs) > 5000 {
 		return 0, errors.New("слишком много снимков в облачных данных")
 	}
 	changed := 0
@@ -407,22 +408,30 @@ func syncWithConfig(ctx context.Context, db *Storage, cfg CloudConfig) (int, err
 	if err != nil {
 		return 0, errors.New("не удалось скачать облачные данные")
 	}
+	bundle, err := decodeBundle(raw)
+	if err != nil {
+		return 0, err
+	}
+	return mergeSyncBundle(db, bundle, timestamp())
+}
+
+func decodeBundle(raw []byte) (SyncBundle, error) {
+	var bundle SyncBundle
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
 		z, err := gzip.NewReader(bytes.NewReader(raw))
 		if err != nil {
-			return 0, errors.New("повреждённые облачные данные")
+			return bundle, errors.New("повреждённые облачные данные")
 		}
 		defer z.Close()
 		raw, err = io.ReadAll(io.LimitReader(z, 64<<20))
 		if err != nil {
-			return 0, errors.New("повреждённые облачные данные")
+			return bundle, errors.New("повреждённые облачные данные")
 		}
 	}
-	var bundle SyncBundle
-	if err = json.Unmarshal(raw, &bundle); err != nil {
-		return 0, errors.New("некорректный формат облачных данных")
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		return bundle, errors.New("некорректный формат облачных данных")
 	}
-	return mergeSyncBundle(db, bundle, timestamp())
+	return bundle, nil
 }
 
 func readWatchlistIDs(dir string) ([]string, error) {
@@ -624,17 +633,13 @@ func runCollect(root string, duration time.Duration, workers int, onlyWatchlist 
 		app.close()
 		return errors.New("нет ключей EXBO: задайте STALZONE_CLIENT_ID и STALZONE_CLIENT_SECRET")
 	}
-	watchErr := applyWatchlist(root, app)
 	if onlyWatchlist {
-		if watchErr != nil {
-			app.close()
-			return fmt.Errorf("watchlist: %w", watchErr)
-		}
-		if err := restrictToWatchlist(root, app); err != nil {
-			app.close()
-			return fmt.Errorf("watchlist filter: %w", err)
-		}
-	} else if watchErr != nil {
+		defer app.close()
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return publishWatchlist(ctx, app, duration, workers, maxRequests)
+	}
+	if watchErr := applyWatchlist(root, app); watchErr != nil {
 		fmt.Fprintln(os.Stderr, "watchlist:", watchErr)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

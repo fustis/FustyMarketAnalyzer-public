@@ -31,6 +31,7 @@ type App struct {
 	warning, focus         string
 	lastError, lastSuccess int64
 	changes                uint64
+	completed              int // successful writes in this process, excluding the seed cache
 	opened                 sync.Once
 	round                  uint64
 	workers                sync.WaitGroup
@@ -400,6 +401,11 @@ func (a *App) work(t task) {
 		return
 	}
 	now = timestamp()
+	if errors.Is(err, errRequestBudget) {
+		// Finishing a batch is not evidence that the item failed.
+		t.slot.busy = false
+		return
+	}
 	if err != nil {
 		s.Retry = min(s.Retry+1, 6)
 		s.Next = now + min(int64(1800), int64(15)<<s.Retry)
@@ -515,6 +521,8 @@ func (a *App) work(t task) {
 	if e := a.db.update(t.cfg.Region, s, events); e != nil {
 		a.warning = "Ошибка записи базы. Проверьте свободное место."
 		a.setPaused(true)
+	} else if err == nil || newMeta.skip {
+		a.completed++
 	}
 	a.status[t.item.ID] = newMeta
 	a.changes++

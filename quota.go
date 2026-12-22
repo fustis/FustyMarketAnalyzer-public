@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"os"
@@ -19,6 +20,8 @@ const (
 	// Normal server quota windows observed on RU are one minute.
 	defaultWindow = time.Minute
 )
+
+var errRequestBudget = errors.New("достигнут лимит запросов сборки")
 
 type RateInfo struct {
 	ConsecutiveErrors, Recovered                                                      int
@@ -41,6 +44,8 @@ type Limiter struct {
 	inflight, windowIssued                  int
 	window                                  time.Duration
 	externalRate                            float64
+	// Optional ceilings for a finite watchlist build, in addition to the API budget.
+	perMinute, maxRequests int
 }
 
 func (g *Limiter) maxRate(now time.Time) int {
@@ -132,6 +137,9 @@ func (g *Limiter) target(now time.Time) int {
 			rate = r
 		}
 	}
+	if g.perMinute > 0 {
+		rate = min(rate, g.perMinute)
+	}
 	return max(1, rate)
 }
 func (g *Limiter) trim(now time.Time) {
@@ -199,6 +207,10 @@ func (g *Limiter) wait(ctx context.Context) error {
 			return err
 		}
 		g.mu.Lock()
+		if g.maxRequests > 0 && g.info.Requests >= g.maxRequests {
+			g.mu.Unlock()
+			return errRequestBudget
+		}
 		now := time.Now()
 		g.trim(now)
 		g.advance(now)

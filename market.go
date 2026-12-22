@@ -20,6 +20,8 @@ type Source struct {
 	auth *Session
 	rate *Limiter
 	base string
+	// Publish a current, explicitly partial snapshot before doing deep scans.
+	compact bool
 }
 type MarketError struct {
 	Code  int
@@ -239,6 +241,11 @@ func (s *Source) readHistory(ctx context.Context, region string, item Item, old 
 			cutoff = max(cutoff, old.Sales[0].Time-1)
 		}
 		limit := 5
+		if s.compact {
+			// A watchlist build merges the most recent page into its cache.
+			// Don't let the busiest items use up the budget before any lots arrive.
+			limit = 1
+		}
 		if old.HistoryIssue == repeatedPage && old.HistoryAsOf/3600 == p.asOf/3600 {
 			limit = 1
 			reason = repeatedPage
@@ -335,7 +342,7 @@ func (s *Source) readLots(ctx context.Context, region string, item Item, old Sna
 	if p.unknown > 0 {
 		reason = "Исключены лоты без признаков качества или заточки"
 	}
-	if total > count && count > 0 {
+	if total > count && count > 0 && !s.compact {
 		if old.LotsIssue == repeatedPage && old.LotsAsOf/3600 == p.asOf/3600 {
 			reason = repeatedPage
 		} else {
