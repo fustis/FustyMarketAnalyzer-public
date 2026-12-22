@@ -1,5 +1,7 @@
 const GH_API = "https://api.github.com";
 const DEFAULT_API = "https://api.telegram.org";
+const MIN_ROI = 10;
+const QUALITY_NAMES = ["Обычный", "Необычный", "Особый", "Редкий", "Исключительный", "Легендарный", "Уникальный"];
 
 export default {
   async fetch(request, env) {
@@ -243,10 +245,23 @@ function msk(ts) {
   });
 }
 
+function variantText(item) {
+  const variant = String(item.variant || "");
+  let quality = String(item.quality || "");
+  let rest = variant;
+  const match = /^Кач\.\s*(\d+)(?:\s*·\s*)?/.exec(variant);
+  if (match) {
+    if (!quality) quality = QUALITY_NAMES[Number(match[1])] || `Кач. ${match[1]}`;
+    rest = variant.slice(match[0].length);
+  }
+  return [quality, rest].filter(Boolean).join(" · ");
+}
+
 function displayName(item) {
   const parts = [];
   if (item.pack) parts.push(`×${item.pack}`);
-  if (item.variant) parts.push(escapeHtml(item.variant));
+  const variant = variantText(item);
+  if (variant) parts.push(escapeHtml(variant));
   return escapeHtml(item.name || item.id) + (parts.length ? ` (${parts.join(" · ")})` : "");
 }
 
@@ -293,11 +308,13 @@ function priceDetail(item, generated) {
     );
   }
   const trade = item.trade;
-  if (trade && Number(trade.gain) > 0) {
+  if (trade && Number(trade.gain) > 0 && Number(trade.roi) >= MIN_ROI) {
     const prefix = trade.qualifies ? "Расчётная перепродажа" : "Перепродажа";
     lines.push(
       `${prefix}: купить ${rub(trade.cost)} → продать ${rub(trade.gross)}; прибыль <b>${rub(trade.gain)}</b> (${pct(trade.roi)})`,
     );
+  } else if (trade && Number(trade.gain) > 0) {
+    lines.push(`Перепродажа: доходность ${pct(trade.roi)} ниже порога ${MIN_ROI}%`);
   } else if (item.reason) {
     lines.push(`Перепродажа: ${escapeHtml(item.reason)}`);
   }
@@ -324,7 +341,7 @@ function topMessage(latest) {
     .sort((a, b) => Math.abs(Number(b.change_pct)) - Math.abs(Number(a.change_pct)))
     .slice(0, 5);
   const trades = items
-    .filter((x) => x.trade && x.trade.qualifies && Number(x.trade.gain) >= 500 && Number(x.trade.roi) >= 2)
+    .filter((x) => x.trade && Number(x.trade.roi) >= MIN_ROI && Number(x.trade.gain) >= 500)
     .sort((a, b) => Number(b.trade.gain) - Number(a.trade.gain))
     .slice(0, 3);
   const lines = [`<b>Топ движения за сутки</b> (${escapeHtml(latest.region || "")}, ${msk(generated)} МСК)`];
