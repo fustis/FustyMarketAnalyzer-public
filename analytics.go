@@ -322,12 +322,16 @@ func rowsFor(s Snapshot, item Item, cfg Config, now int64) []Row {
 			Checked: s.Checked, LotChecked: s.LotChecked, HistoryAsOf: s.HistoryAsOf, LotsAsOf: s.LotsAsOf, Changed: s.Changes[v], Next: s.Next, LotDue: s.LotDue, Last: prices[0].Time,
 			Partial: s.HistoryFrom > start, PartialLots: s.LotsPartial, TotalLots: s.TotalLots, ReadLots: s.ReadLots, ActiveBurst: burst,
 			Hours: hours, Sales: stats.Count, Volume: stats.Volume, Mean: stats.Mean, Median: stats.Median, Min: stats.Min, Max: stats.Max, Offers: len(lots), Ask: lots[0].Unit()}
+		if item.Cat == "artefact" {
+			r.QualityRank, r.Quality = artifactQuality(p[0].Variant)
+		}
 		for _, l := range lots {
 			r.Stock += l.Amount
 			r.LastLot = max(r.LastLot, l.Start)
 		}
 		r.Stale = now-s.LotsAsOf > 20*60 || now-s.HistoryAsOf > 20*60 || s.Failure != ""
 		if !r.Stale {
+			r.DayNight = dayNightStats(p, lots[0], cfg, now, s.HistoryFrom)
 			r.Trend = forecast(p, s.HistoryFrom, now)
 			ceiling := stats.Median
 			if r.Trend.Direction == "down" {
@@ -368,5 +372,6 @@ func detailFor(s Snapshot, r Row, now, span int64) Detail {
 	}
 	d := Detail{Row: r, DayLevels: saleLevels(p, now), Stats: statistics(prices), Partial: s.HistoryFrom > now-span, Points: makeSeries(prices, now-span, now, step),
 		Offers: lots, Sales: prices[:min(len(prices), 200)], HistoryIssue: s.HistoryIssue, LotsIssue: s.LotsIssue, HistoryFrom: s.HistoryFrom, TotalHistory: s.TotalHistory, Stored: int64(len(p))}
+	d.Hourly = hourlySales(p, now)
 	return d
 }
