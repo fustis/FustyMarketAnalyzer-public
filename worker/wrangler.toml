@@ -11,7 +11,7 @@ GITHUB_DISPATCH_WORKFLOW = "collect.yml"
 GITHUB_DISPATCH_REF = "main"
 
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["*/5 * * * *"]
 
 # Secrets (set with `npx wrangler secret put <NAME>`):
 # TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_ALLOWED_CHAT_ID,
