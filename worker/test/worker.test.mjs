@@ -40,6 +40,10 @@ const env = {
   GITHUB_DATA_REPO: "fustis/FustyMarketAnalyzer-data",
   GITHUB_DATA_BRANCH: "main",
   GITHUB_DATA_TOKEN: "ghp_test",
+  GITHUB_DISPATCH_TOKEN: "dispatch-token",
+  GITHUB_DISPATCH_REPO: "fustis/FustyMarketAnalyzer-public",
+  GITHUB_DISPATCH_WORKFLOW: "collect.yml",
+  GITHUB_DISPATCH_REF: "main",
   APP_SYNC_TOKEN: "sync-secret",
 };
 
@@ -49,6 +53,13 @@ function mockFetch(state) {
   return async (url, init = {}) => {
     const u = String(url);
     const method = init.method || "GET";
+    if (u.includes("/actions/workflows/") && u.includes("/runs")) {
+      return new Response(JSON.stringify({ workflow_runs: state.workflowRuns || [] }), { status: 200 });
+    }
+    if (u.includes("/actions/workflows/") && u.endsWith("/dispatches")) {
+      state.dispatches.push({ method, body: JSON.parse(init.body || "{}"), headers: init.headers || {} });
+      return new Response(null, { status: 204 });
+    }
     if (u.includes("/sendMessage")) {
       state.sent.push(JSON.parse(init.body));
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -89,7 +100,7 @@ function mockFetch(state) {
 }
 
 function setup() {
-  const state = { sent: [], callbacks: [], puts: [], watchlist: null };
+  const state = { sent: [], callbacks: [], puts: [], watchlist: null, workflowRuns: [], dispatches: [] };
   globalThis.fetch = mockFetch(state);
   return state;
 }
@@ -220,4 +231,29 @@ test("/api/sync and /api/latest require bearer token", async () => {
   );
   assert.equal(lat.status, 200);
   assert.equal((await lat.json()).region, "RU");
+});
+
+test("scheduled dispatches collect when no recent run exists", async () => {
+  const state = setup();
+  await worker.scheduled({ cron: "*/10 * * * *" }, env);
+  assert.equal(state.dispatches.length, 1);
+  assert.equal(state.dispatches[0].method, "POST");
+  assert.deepEqual(state.dispatches[0].body, { ref: "main" });
+});
+
+test("scheduled skips dispatch while a run is active or recent", async () => {
+  const state = setup();
+  state.workflowRuns = [{ status: "in_progress", created_at: "2020-01-01T00:00:00Z" }];
+  await worker.scheduled({ cron: "*/10 * * * *" }, env);
+  assert.equal(state.dispatches.length, 0);
+
+  state.workflowRuns = [{ status: "completed", created_at: new Date().toISOString() }];
+  await worker.scheduled({ cron: "*/10 * * * *" }, env);
+  assert.equal(state.dispatches.length, 0);
+});
+
+test("scheduled does nothing without dispatch token", async () => {
+  const state = setup();
+  await worker.scheduled({ cron: "*/10 * * * *" }, { ...env, GITHUB_DISPATCH_TOKEN: "" });
+  assert.equal(state.dispatches.length, 0);
 });
