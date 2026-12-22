@@ -6,7 +6,13 @@ workers_dev = true
 [vars]
 GITHUB_DATA_REPO = "fustis/FustyMarketAnalyzer-data"
 GITHUB_DATA_BRANCH = "main"
+GITHUB_DISPATCH_REPO = "fustis/FustyMarketAnalyzer-public"
+GITHUB_DISPATCH_WORKFLOW = "collect.yml"
+GITHUB_DISPATCH_REF = "main"
+
+[triggers]
+crons = ["*/10 * * * *"]
 
 # Secrets (set with `npx wrangler secret put <NAME>`):
 # TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_ALLOWED_CHAT_ID,
-# GITHUB_DATA_TOKEN, APP_SYNC_TOKEN
+# GITHUB_DATA_TOKEN, GITHUB_DISPATCH_TOKEN, APP_SYNC_TOKEN
