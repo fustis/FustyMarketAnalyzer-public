@@ -53,7 +53,7 @@ async function dispatchCollection(env) {
           return { ok: true, skipped: "active run" };
         }
         const created = Date.parse(run.created_at || "");
-        if (Number.isFinite(created) && now - created < 8 * 60 * 1000) {
+        if (Number.isFinite(created) && now - created < 4 * 60 * 1000) {
           return { ok: true, skipped: "recent run" };
         }
       }
