@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -110,6 +111,42 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		send(w, 200, map[string]string{"app": "fusty-market-analyzer", "version": appVersion})
 	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { send(w, 200, a.state()) })
+	mux.HandleFunc("GET /api/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.RLock()
+		items := make([]Item, 0, 128)
+		for _, item := range a.order {
+			if item.Cat == "artefact" {
+				items = append(items, item)
+			}
+		}
+		region := a.cfg.Region
+		a.mu.RUnlock()
+		sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+		send(w, 200, map[string]any{"region": region, "items": items})
+	})
+	mux.HandleFunc("GET /api/artifact-ladder", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("item")
+		if !safeID.MatchString(id) {
+			problem(w, 400, "некорректный ID предмета")
+			return
+		}
+		a.mu.RLock()
+		item, ok := a.items[id]
+		region := a.cfg.Region
+		a.mu.RUnlock()
+		if !ok || item.Cat != "artefact" {
+			problem(w, 404, "артефакт не найден")
+			return
+		}
+		snap, err := a.db.one(region, id)
+		if err != nil || snap.ID == "" {
+			problem(w, 404, "нет данных по артефакту")
+			return
+		}
+		ladder := buildArtifactLadder(item, snap, timestamp())
+		ladder.Region = region
+		send(w, 200, ladder)
+	})
 	mux.HandleFunc("GET /api/series", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		span := map[string]int64{"1h": hour, "6h": 6 * hour, "24h": day, "7d": 7 * day, "30d": 30 * day}[q.Get("span")]
