@@ -134,11 +134,14 @@ func TestInactiveLotsAndUnknownVariantsNeverQualify(t *testing.T) {
 		t.Fatal("two illiquid groups must not combine")
 	}
 	art := Item{Cat: "artefact"}
-	if variant(art, map[string]any{"qlt": float64(3)}) != "?" {
-		t.Fatal("incomplete artifact")
+	if variant(art, map[string]any{"qlt": float64(3)}) != "Кач. 3 · +0" {
+		t.Fatal("artifact without ptn must be +0")
 	}
 	if variant(art, map[string]any{"qlt": float64(3), "ptn": float64(0), "player": "other"}) != "Кач. 3 · +0" {
 		t.Fatal("grade")
+	}
+	if variant(art, map[string]any{"ptn": float64(5)}) != "?" {
+		t.Fatal("artifact without quality must be ignored")
 	}
 }
 func TestNoSignalsForStaleData(t *testing.T) {
