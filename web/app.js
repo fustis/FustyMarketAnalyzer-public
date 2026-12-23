@@ -106,7 +106,13 @@ function renderHeader(){
  $('#speed').textContent=only?(c.Busy?'Синхронизация…':'Проверка '+compactTime(c.LastSync)):g.Recent+' запр./мин';
  $('#statusLink').textContent=c?(c.Busy?'Загрузка…':c.Error?'Ошибка облака ↗':c.Hybrid?'Облако '+c.Fresh+'/'+c.Total+' ↗':'Статус облака ↗'):'Статус API ↗';
  $('#footTime').textContent='Локальное время '+compactTime(S.Now);
- const msg=!S.Ready?S.Warning:S.Paused?(c?'Синхронизация на этом устройстве приостановлена. ':'Сбор приостановлен. ')+S.Warning:g.ConnectivityIssue?(S.Warning||'Нет ответа от EXBO.')+(g.PausedUntil>S.Now?' Следующая проверка в '+compactTime(g.PausedUntil):' Проверяем связь…'):g.PausedUntil>S.Now?'Пауза EXBO до '+compactTime(g.PausedUntil):c?.Hybrid&&!c.LocalReady?'Локальный сбор выключен. Проверь ключи EXBO в настройках.':S.NewestSale&&S.Now-S.NewestSale>20*60&&!S.Rows.length?'STALZONE API не присылает свежие сделки с '+stamp(S.NewestSale)+' ('+ago(S.NewestSale)+'). Данные старше 20 минут скрыты; проверяем автоматически.':cloudNotice();
+ const staleParts=[];
+ if(!S.Rows.length){
+  if(S.NewestSale&&S.Now-S.NewestSale>20*60) staleParts.push('сделки с '+stamp(S.NewestSale)+' ('+ago(S.NewestSale)+')');
+  if(S.NewestLot&&S.Now-S.NewestLot>20*60) staleParts.push('лоты с '+stamp(S.NewestLot)+' ('+ago(S.NewestLot)+')');
+ }
+ const staleMsg=staleParts.length?'STALZONE API не присылает свежие данные: '+staleParts.join(', ')+'. Данные старше 20 минут скрыты; проверяем автоматически.':'';
+ const msg=!S.Ready?S.Warning:S.Paused?(c?'Синхронизация на этом устройстве приостановлена. ':'Сбор приостановлен. ')+S.Warning:g.ConnectivityIssue?(S.Warning||'Нет ответа от EXBO.')+(g.PausedUntil>S.Now?' Следующая проверка в '+compactTime(g.PausedUntil):' Проверяем связь…'):g.PausedUntil>S.Now?'Пауза EXBO до '+compactTime(g.PausedUntil):c?.Hybrid&&!c.LocalReady?'Локальный сбор выключен. Проверь ключи EXBO в настройках.':staleMsg||cloudNotice();
  $('#warning').hidden=!msg;
  $('#warning').innerHTML=esc(msg)+' <button class="link" data-act="'+(!S.Ready?'connect':'status')+'">Подробнее</button>';
 }
