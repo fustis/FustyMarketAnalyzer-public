@@ -136,13 +136,13 @@ main{padding-top:20px}
 .badge,.event,.warnDot{padding:5px 9px;border-radius:6px;background:#2a3036;color:#b1bac4;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;line-height:1.32}
 .badge.up,.event.sale{background:#283822;color:var(--lime)}
 .badge.down{background:#40282a}
-.qbadge{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;font-size:10.5px;font-weight:600;line-height:1.35;letter-spacing:.1px;vertical-align:middle;white-space:nowrap;background:#2a3036;color:#b1bac4}
-.qbadge.q-unordinary{background:#223a26;color:#8fe08a}
-.qbadge.q-special{background:#1d344d;color:#86befc}
-.qbadge.q-rare{background:#32254d;color:#c9a7ff}
-.qbadge.q-exclusive{background:#422d1b;color:#ffb26b}
-.qbadge.q-legendary{background:#4a1f1f;color:#ff9c8a}
-.qbadge.q-unique{background:#3d2247;color:#ff9df0}
+.qbadge{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;font-size:10.5px;font-weight:600;line-height:1.35;letter-spacing:.1px;vertical-align:middle;white-space:nowrap;background:#2b3440;color:#c8d2e0;border:1px solid currentColor}
+.qbadge.q-unordinary{background:#1f3a27;color:#6fd67a}
+.qbadge.q-special{background:#18364d;color:#58b8ff}
+.qbadge.q-rare{background:#322454;color:#b58cff}
+.qbadge.q-exclusive{background:#422a18;color:#ff9f5a}
+.qbadge.q-legendary{background:#3f3217;color:#ffc84a}
+.qbadge.q-unique{background:#47202e;color:#ff6f91}
 .itemDesc small .qbadge{margin-right:4px}
 .eyebrow .qbadge,.nameAndPack .qbadge{margin-left:6px}
 .event.lot{background:#233143;color:var(--blue)}
