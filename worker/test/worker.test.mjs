@@ -261,3 +261,71 @@ test("scheduled does nothing without dispatch token", async () => {
   await worker.scheduled({ cron: "*/10 * * * *" }, { ...env, GITHUB_DISPATCH_TOKEN: "" });
   assert.equal(state.dispatches.length, 0);
 });
+
+async function makeInitData(userId, token, hashOverride = null) {
+  const params = new URLSearchParams({
+    auth_date: String(Math.floor(Date.now() / 1000)),
+    query_id: "test-query",
+    user: JSON.stringify({ id: userId, first_name: "Fusty", username: "xFusty" }),
+  });
+  const dcs = [...params.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  const enc = new TextEncoder();
+  const hmac = async (key, data) => {
+    const ck = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return new Uint8Array(await crypto.subtle.sign("HMAC", ck, data));
+  };
+  const secret = await hmac(enc.encode("WebAppData"), enc.encode(token));
+  const sig = await hmac(secret, enc.encode(dcs));
+  const hash = [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
+  params.set("hash", hashOverride || hash);
+  return params.toString();
+}
+
+test("/app serves the Telegram Mini App", async () => {
+  setup();
+  const res = await worker.fetch(new Request("https://bot.example/app"), env);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("Content-Type"), /text\/html/);
+  const html = await res.text();
+  assert.match(html, /telegram-web-app\.js/);
+  assert.match(html, /Fusty Market Monitor/);
+  assert.match(html, /\/api\/miniapp\/data/);
+});
+
+test("/api/miniapp/data validates Telegram initData and returns items", async () => {
+  setup();
+  const url = "https://bot.example/api/miniapp/data";
+  const denied = await worker.fetch(new Request(url), env);
+  assert.equal(denied.status, 401);
+
+  const init = await makeInitData(777, env.TELEGRAM_BOT_TOKEN);
+  const ok = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": init } }), env);
+  assert.equal(ok.status, 200);
+  const data = await ok.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.items.length, 3);
+  assert.equal(data.items[0].name, "Водонос");
+  assert.equal(typeof data.server_time, "number");
+
+  const badHash = await makeInitData(777, env.TELEGRAM_BOT_TOKEN, "0".repeat(64));
+  const badRes = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": badHash } }), env);
+  assert.equal(badRes.status, 401);
+
+  const wrongUser = await makeInitData(999, env.TELEGRAM_BOT_TOKEN);
+  const wrongRes = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": wrongUser } }), env);
+  assert.equal(wrongRes.status, 401);
+});
+
+test("/start and /app include a Mini App button", async () => {
+  const state = setup();
+  await worker.fetch(tgUpdate("/start"), env);
+  const kb = state.sent[0].reply_markup?.inline_keyboard?.[0]?.[0];
+  assert.ok(kb?.web_app?.url);
+  assert.match(kb.web_app.url, /\/app$/);
+  await worker.fetch(tgUpdate("/app"), env);
+  const kb2 = state.sent[1].reply_markup?.inline_keyboard?.[0]?.[0];
+  assert.equal(kb2.web_app.url, kb.web_app.url);
+});
