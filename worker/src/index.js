@@ -1,3 +1,5 @@
+import { MINIAPP_HTML } from "./miniapp.js";
+
 const GH_API = "https://api.github.com";
 const DEFAULT_API = "https://api.telegram.org";
 const MIN_ROI = 10;
@@ -8,6 +10,19 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/health") {
       return json({ ok: true, service: "fusty-market-bot" });
+    }
+    if (url.pathname === "/app" && request.method === "GET") {
+      return new Response(MINIAPP_HTML, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Content-Security-Policy": "default-src 'self' https://telegram.org; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+        },
+      });
+    }
+    if (url.pathname === "/api/miniapp/data" && request.method === "GET") {
+      return handleMiniAppData(request, env);
     }
     if (url.pathname === "/telegram" && request.method === "POST") {
       return handleTelegram(request, env);
@@ -91,6 +106,86 @@ function timingSafeEqual(a, b) {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+function bytesToHex(bytes) {
+  return Array.from(new Uint8Array(bytes)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function hmacSha256(key, data) {
+  const enc = new TextEncoder();
+  const keyBytes = typeof key === "string" ? enc.encode(key) : key;
+  const dataBytes = typeof data === "string" ? enc.encode(data) : data;
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  return new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, dataBytes));
+}
+
+async function validateMiniAppInitData(initData, env, nowSec = Math.floor(Date.now() / 1000)) {
+  const token = env.TELEGRAM_BOT_TOKEN || "";
+  if (!token || !initData || typeof initData !== "string") return null;
+  let params;
+  try {
+    params = new URLSearchParams(initData);
+  } catch {
+    return null;
+  }
+  const hash = params.get("hash") || "";
+  if (!/^[0-9a-fA-F]{64}$/.test(hash)) return null;
+  params.delete("hash");
+  const pairs = [...params.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const dataCheckString = pairs.map(([k, v]) => `${k}=${v}`).join("\n");
+  const secret = await hmacSha256("WebAppData", token);
+  const expected = bytesToHex(await hmacSha256(secret, dataCheckString));
+  if (!timingSafeEqual(expected, hash.toLowerCase())) return null;
+  const authDate = Number(params.get("auth_date"));
+  if (!Number.isFinite(authDate) || Math.abs(nowSec - authDate) > 24 * 60 * 60) return null;
+  let user;
+  try {
+    user = JSON.parse(params.get("user") || "null");
+  } catch {
+    return null;
+  }
+  if (!user || user.id == null) return null;
+  const allowed = String(env.TELEGRAM_ALLOWED_CHAT_ID || env.TELEGRAM_ALLOWED_USER_ID || "").trim();
+  if (allowed && String(user.id) !== allowed) return null;
+  return user;
+}
+
+async function handleMiniAppData(request, env) {
+  const initData = request.headers.get("X-Telegram-Init-Data") || "";
+  let user;
+  try {
+    user = await validateMiniAppInitData(initData, env);
+  } catch {
+    user = null;
+  }
+  if (!user) return json({ error: "unauthorized" }, 401);
+  try {
+    const latest = await getLatest(env);
+    return json({
+      ok: true,
+      server_time: Math.floor(Date.now() / 1000),
+      region: latest.region || "RU",
+      generated_at: latest.generated_at || 0,
+      summary: latest.summary || {},
+      config: latest.config || {},
+      items: latest.items || [],
+    });
+  } catch {
+    return json({ error: "data unavailable" }, 502);
+  }
+}
+
+function miniAppUrl(env) {
+  return String(env.MINIAPP_URL || "https://fusty-market-bot.fusty-market-bot.workers.dev:8443/app").trim();
+}
+
+function miniAppKeyboard(env) {
+  const url = miniAppUrl(env);
+  if (!url) return null;
+  return { inline_keyboard: [[{ text: "📊 Открыть мониторинг", web_app: { url } }]] };
 }
 
 function authorized(request, env) {
@@ -382,6 +477,7 @@ const HELP = [
   "<b>Fusty's Market Bot</b>",
   "Данные приходят из закрытого репозитория с облачным сбором STALZONE.",
   "",
+  "/app — открыть приложение мониторинга (рост, падение, выгодные лоты)",
   "/price <название> — цена, медиана, ликвидность и сигнал",
   "/top — сильные движения и выгодные лоты",
   "/watch <название или ID> — добавить в избранное",
@@ -441,6 +537,7 @@ async function handleTelegram(request, env) {
   if (!text) return json({ ok: true });
   try {
     let reply;
+    let replyExtra = {};
     if (!text.startsWith("/")) {
       reply = "Напиши /price <название> или /help.";
     } else {
@@ -449,6 +546,12 @@ async function handleTelegram(request, env) {
       const arg = (match?.[2] || "").trim();
       if (command === "start" || command === "help") {
         reply = HELP;
+        const keyboard = miniAppKeyboard(env);
+        if (keyboard) replyExtra = { reply_markup: keyboard };
+      } else if (command === "app" || command === "monitor") {
+        reply = "<b>Мониторинг рынка</b>\nНажми кнопку ниже, чтобы открыть приложение в Telegram.";
+        const keyboard = miniAppKeyboard(env);
+        if (keyboard) replyExtra = { reply_markup: keyboard };
       } else if (command === "price" || command === "p" || command === "item" || command === "цена") {
         if (!arg) {
           reply = "Укажи название: <code>/price Магма</code>";
@@ -507,7 +610,7 @@ async function handleTelegram(request, env) {
         reply = "Неизвестная команда. Напиши /help.";
       }
     }
-    if (reply) await sendTelegram(env, chatId, reply);
+    if (reply) await sendTelegram(env, chatId, reply, replyExtra);
   } catch (err) {
     const detail = String(err?.message || "unknown").replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot<token>");
     console.error("telegram handler error", detail);
