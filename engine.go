@@ -33,7 +33,7 @@ type App struct {
 	cloudRefresh           chan struct{}
 	warning, focus         string
 	lastError, lastSuccess int64
-	newestSale             int64
+	newestSale, newestLot  int64
 	changes                uint64
 	completed              int // successful writes in this process, excluding the seed cache
 	opened                 sync.Once
@@ -69,7 +69,7 @@ func metaFor(s Snapshot, item Item, c Config, now int64) *meta {
 func (a *App) load() error {
 	now := timestamp()
 	a.order, a.items = catalog(a.cfg.Region)
-	a.newestSale = 0
+	a.newestSale, a.newestLot = 0, 0
 	a.status = map[string]*meta{}
 	for _, it := range a.order {
 		a.status[it.ID] = &meta{}
@@ -88,6 +88,11 @@ func (a *App) load() error {
 			s.normalize(now)
 			if len(s.Sales) > 0 && s.Sales[0].Time > a.newestSale {
 				a.newestSale = s.Sales[0].Time
+			}
+			for _, l := range s.Lots {
+				if l.Start > a.newestLot {
+					a.newestLot = l.Start
+				}
 			}
 			m := metaFor(s, it, a.cfg, now)
 			if m.due <= now && now-s.Checked > 1200 && !m.skip {
@@ -394,7 +399,7 @@ func (a *App) work(t task) {
 	s.VariantSchema = variantSchema
 	var sales []Sale
 	var lots []Lot
-	var fetchedNewest int64
+	var fetchedNewest, fetchedNewestLot int64
 	now := timestamp()
 	// When history is already fresh, priority items can receive a lot-only update.
 	skipHistory := old.Checked > 0 && now-old.Checked < 55 && qualified(old.Sales, t.cfg, now) && old.Failure == ""
@@ -406,6 +411,13 @@ func (a *App) work(t task) {
 	}
 	if err == nil && qualified(s.Sales, t.cfg, timestamp()) && t.ctx.Err() == nil {
 		s, lots, err = a.src.readLots(t.ctx, t.cfg.Region, t.item, s)
+		if err == nil {
+			for _, l := range s.Lots {
+				if l.Start > fetchedNewestLot {
+					fetchedNewestLot = l.Start
+				}
+			}
+		}
 	}
 	if a.ctx.Err() != nil {
 		return
@@ -549,6 +561,9 @@ func (a *App) work(t task) {
 	if fetchedNewest > a.newestSale {
 		a.newestSale = fetchedNewest
 	}
+	if fetchedNewestLot > a.newestLot {
+		a.newestLot = fetchedNewestLot
+	}
 	a.changes++
 }
 
@@ -558,7 +573,7 @@ type State struct {
 	Config                                                                Config
 	Rate                                                                  RateInfo
 	Now, LastSuccess                                                      int64
-	NewestSale                                                            int64
+	NewestSale, NewestLot                                                 int64
 	Version                                                               uint64
 	Ready, Paused                                                         bool
 	Warning                                                               string
@@ -566,10 +581,20 @@ type State struct {
 	Rows                                                                  []Row
 }
 
+const staleFeedAfter = 20 * 60
+
+// Data freshness comes from the newest sale and lot timestamps themselves,
+// not only from when the last HTTP response arrived (CF cache may be bypassed
+// while the origin keeps returning a frozen page).
+func (a *App) feedStale(now int64) bool {
+	return (a.newestSale > 0 && now-a.newestSale > staleFeedAfter) ||
+		(a.newestLot > 0 && now-a.newestLot > staleFeedAfter)
+}
+
 func (a *App) state() State {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	st := State{Config: a.cfg, Rate: a.src.rate.state(), Now: timestamp(), Version: a.changes, Ready: a.enabled, Paused: a.paused, Warning: a.warning, LastSuccess: a.lastSuccess, NewestSale: a.newestSale, Total: len(a.order), Rows: []Row{}}
+	st := State{Config: a.cfg, Rate: a.src.rate.state(), Now: timestamp(), Version: a.changes, Ready: a.enabled, Paused: a.paused, Warning: a.warning, LastSuccess: a.lastSuccess, NewestSale: a.newestSale, NewestLot: a.newestLot, Total: len(a.order), Rows: []Row{}}
 	st.Platform = runtime.GOOS
 	if a.cloudRefresh != nil {
 		c := a.cloud
@@ -587,6 +612,7 @@ func (a *App) state() State {
 			st.LastSuccess = c.NewestLots
 		}
 	}
+	feedStale := a.feedStale(st.Now)
 	for id, m := range a.status {
 		_, watched := a.cloudTimes[id]
 		if a.cloudOnly && (!watched || a.cfg.Region != a.cloud.Region) {
@@ -611,7 +637,7 @@ func (a *App) state() State {
 			st.Waiting++
 		}
 		if len(m.rows) > 0 {
-			if m.rows[0].Stale || st.Now-min(m.rows[0].LotsAsOf, m.rows[0].HistoryAsOf) > 20*60 {
+			if feedStale || m.rows[0].Stale || st.Now-min(m.rows[0].LotsAsOf, m.rows[0].HistoryAsOf) > staleFeedAfter {
 				st.Stale++
 				continue
 			}
