@@ -332,6 +332,7 @@ function buildBar(){
  $('#pageTitle').textContent=config[0];$('#subtitle').textContent=config[1];
  $('#pagebar').innerHTML=`<div class="segments">${config[2].map(([k,l])=>`<button data-filter="${k}" class="${k===pageFilter?'active':''}">${l}</button>`).join('')}</div>
   <div class="barend"><div class="search">${icon('search')}<input type="search" id="tableQuery" aria-label="Поиск по таблице" placeholder="Поиск по предметам"></div>
+  ${view==='artifacts'?'<button class="subtle" data-act="ladder">Лестница +0→+10</button>':''}
   <label class="sort">${icon('filter')}<select id="qualityFilter" aria-label="Качество артефактов"><option value="">Все качества</option>${qualityNames.map((name,i)=>`<option value="${i}" ${String(i)===pageQuality?'selected':''}>${name}</option>`).join('')}</select></label>
   ${config[3].length?`<label class="sort">${icon('sort')}<select id="tableSort" aria-label="Сортировка">${config[3].map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select></label>`:''}</div>`;
  if(view==='events'&&feedKey){
@@ -579,6 +580,59 @@ function info(kind){
   <h3>Границы расчёта</h3><p>Цена выхода опирается на снимок торгов. Перепроверь цену, количество и характеристики в игре. Если API передаёт случайные характеристики, сравниваем одинаковые наборы. Различия, которые API не показывает, могут влиять на стоимость. Приложение только читает данные аукциона.</p>
   <h3>Данные</h3><p>Аукцион и каталог предметов — EXBO. Приложение создано независимо. График группирует продажи по времени. Сигнал всегда использует последние сделки независимо от выбранной длины графика.</p>`,'help');
 }
+const ladderPrice=l=>{if(!l)return null;if(Number(l.sales_24)>0&&Number(l.median_24)>0)return {price:Number(l.median_24),span:'24ч'};if(Number(l.sales_7)>0&&Number(l.median_7)>0)return {price:Number(l.median_7),span:'7д'};return null;};
+function ladderHtml(d){
+ const ranks=[...new Set((d.levels||[]).map(l=>l.quality_rank))].sort((a,b)=>a-b);
+ const qSel=$('#ladderQuality'),tSel=$('#ladderTarget');
+ if(!ranks.length)return '<div class="blank">По этому артефакту пока нет сделок с качеством и точкой.</div>';
+ let rank=qSel&&qSel.value!==''?Number(qSel.value):ranks[0];
+ if(!ranks.includes(rank))rank=ranks[0];
+ if(qSel)qSel.innerHTML=ranks.map(r=>{const l=(d.levels||[]).find(x=>x.quality_rank===r);return `<option value="${r}" ${r===rank?'selected':''}>${esc(l?.quality||('Кач. '+r))}</option>`}).join('');
+ const target=Math.max(0,Math.min(15,Number(tSel?.value??10)));
+ const levels=(d.levels||[]).filter(l=>l.quality_rank===rank).sort((a,b)=>a.upgrade-b.upgrade);
+ const byUp=new Map(levels.map(l=>[l.upgrade,l]));
+ const p0=ladderPrice(byUp.get(0)),pt=ladderPrice(byUp.get(target));
+ const base=p0?.price||0,targetPrice=pt?.price||0;
+ const growth=base>0&&pt?((targetPrice-base)/base*100):NaN;
+ const summary=p0&&pt?`Цена +0 → +${target}: <b>${rub(base)}</b> → <b>${rub(targetPrice)}</b> · <b class="${tone(targetPrice-base)}">${targetPrice>=base?'+':''}${rub(targetPrice-base)} (${pct(growth)})</b>`:`Недостаточно данных для +0 → +${target}: нет медианы продаж на одной из точек.`;
+ let prev=0;
+ const rows=levels.map(l=>{
+  const p=ladderPrice(l),price=p?.price||0;
+  let delta='—',step='—';
+  if(p&&base>0){const dv=price-base;delta=`<span class="${tone(dv)}">${dv>0?'+':''}${rub(dv)} (${pct(dv/base*100)})</span>`;}
+  if(p&&prev>0){const sv=price-prev;step=`<span class="${tone(sv)}">${sv>0?'+':''}${rub(sv)} (${pct(sv/prev*100)})</span>`;}
+  if(p)prev=price;
+  const ask=l.ask>0?`${rub(l.ask)}${l.offers?` <small>· ${l.offers} лот.</small>`:''}`:'—';
+  return `<tr class="${l.upgrade===target?'chosen':''}"><td><span class="upgradeLevel ${l.upgrade>=10?'high':''}">+${l.upgrade}</span></td><td>${p?`${rub(price)} <small>· ${p.span}</small>`:'—'}</td><td>${cash(l.sales_24||0)} / ${cash(l.sales_7||0)}</td><td>${ask}</td><td>${delta}</td><td>${step}</td></tr>`;
+ }).join('');
+ return `<p class="ladderSummary">${summary}</p>
+  <p class="note">Цена — медиана продаж за 24 ч (если сделок нет — за 7 дней) по всем наборам свойств одной редкости и точки. «Выкуп» — самый дешёвый активный лот. +0 означает отсутствие заточки. Данные обновляются вместе с аукционом; проверяй лот в игре.</p>
+  <div class="scrollTable" style="max-height:330px"><table class="ladderTable"><thead><tr><th>Точка</th><th>Медиана</th><th>Сделки 24ч / 7д</th><th>Выкуп</th><th>Δ от +0</th><th>Шаг к пред.</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+async function openLadder(){
+ let ids=[];
+ try{const res=await ask('artifacts');ids=(res.items||[]).map(x=>({ID:x.ID||x.id,Name:x.Name||x.name,Cat:x.Cat||x.cat}));}catch(e){}
+ ids=ids.filter(x=>x.Cat==='artefact');
+ if(!ids.length){const arts=S.Rows.filter(r=>r.Cat==='artefact'&&variantLabel(r));ids=arts.map(r=>({ID:r.ID,Name:r.Name,Cat:r.Cat}));}
+ if(!ids.length){toast('Нет артефактов для лестницы');return;}
+ const favs=new Set(S.Config.Favorites||[]);
+ ids.sort((a,b)=>{const fa=favs.has(a.ID)?0:1,fb=favs.has(b.ID)?0:1;return fa-fb||String(a.Name).localeCompare(String(b.Name),'ru')});
+ const current=active();
+ const initial=current?.Cat==='artefact'&&ids.some(x=>x.ID===current.ID)?current.ID:ids[0].ID;
+ show('Лестница цен +0 → +10',`<div class="fields ladderControls">
+  <label class="field">Артефакт<select id="ladderItem">${ids.map(r=>`<option value="${esc(r.ID)}" ${r.ID===initial?'selected':''}>${esc(r.Name)}</option>`).join('')}</select></label>
+  <label class="field">Редкость<select id="ladderQuality"></select></label>
+  <label class="field">Цель<select id="ladderTarget">${Array.from({length:16},(_,i)=>`<option value="${i}" ${i===10?'selected':''}>+${i}</option>`).join('')}</select></label>
+ </div><div id="ladderBody"><div class="blank">Загрузка…</div></div>`,'ladder');
+ const itemSel=$('#ladderItem'),qSel=$('#ladderQuality'),tSel=$('#ladderTarget');
+ let data=null;
+ const render=()=>{if(data)$('#ladderBody').innerHTML=ladderHtml(data);};
+ const load=async()=>{try{data=await ask('artifact-ladder?item='+encodeURIComponent(itemSel.value));qSel.innerHTML='';render();}catch(e){$('#ladderBody').innerHTML=`<div class="blank">${esc(e.message||'Ошибка загрузки')}</div>`;}};
+ itemSel.onchange=load;
+ qSel.onchange=render;
+ tSel.onchange=render;
+ await load();
+}
 async function action(act){
  if(act==='close')return close();
  if(act==='exit')return show('Завершить работу?',`<p>${S?.Cloud?'Обновление на этом устройстве остановится. Облачный сбор продолжится.':'Сбор остановится.'} История и настройки сохранятся.</p><div class="modalActions"><button class="subtle" data-act="close">Отмена</button><button class="primary" data-act="shutdown">Завершить</button></div>`,'exit');
@@ -593,6 +647,7 @@ async function action(act){
  if(act==='resetFeed')return go('events');
  if(act==='settings'||act==='fees')return settings(act==='fees');
  if(act==='status')return show(S.Cloud?'Обновление аукциона':'Подключение к EXBO',statusBody(),'status');
+ if(act==='ladder')return openLadder();
  if(act==='syncCloud'){toast(await ctrl('refresh'));await sync(true);return}
  if(act==='pause'||act==='resume'){await ctrl(act);await sync(true);return}
  if(['help','data','forecast','formula','packs','demand'].includes(act))return info(act);
