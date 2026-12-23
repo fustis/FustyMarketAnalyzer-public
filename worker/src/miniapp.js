@@ -79,6 +79,7 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
   <input id="search" type="search" placeholder="Поиск: название, ID, качество" autocomplete="off">
   <select id="sort" aria-label="Сортировка">
     <option value="move">По движению</option>
+    <option value="upgrade">По точке (+)</option>
     <option value="profit">По прибыли</option>
     <option value="price">По цене</option>
     <option value="name">А – Я</option>
@@ -172,6 +173,17 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
     if (item.category === 'artefact' && Math.max(Number(item.ask) || 0, Number(item.median) || 0) < 100000) return false;
     return true;
   }
+  function upgradeOf(item) {
+    var parts = String((item && item.variant) || '').split(' · ');
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i].trim();
+      if (part.charAt(0) === '+' && part.length > 1) {
+        var n = Number(part.slice(1));
+        if (isFinite(n)) return n;
+      }
+    }
+    return null;
+  }
   function trendLabel(item) {
     var tr = (item && item.trend) || {};
     if (tr.direction === 'up') return { text: '↑ возможен рост ' + pct(tr.projected_pct), cls: 'up' };
@@ -202,6 +214,10 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
         return gb - ga;
       }
       if (sort === 'price') return (Number(b.ask) || 0) - (Number(a.ask) || 0);
+      if (sort === 'upgrade') {
+        var ua = upgradeOf(a), ub = upgradeOf(b);
+        return (ub == null ? -1 : ub) - (ua == null ? -1 : ua);
+      }
       if (sort === 'name') return String(a.name || '').localeCompare(String(b.name || ''), 'ru');
       var ma = Math.abs(Number(a.change_pct) || 0) + Math.abs(Number((a.trend || {}).projected_pct) || 0);
       var mb = Math.abs(Number(b.change_pct) || 0) + Math.abs(Number((b.trend || {}).projected_pct) || 0);
@@ -230,6 +246,7 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
     var trade = item.trade;
     var q = quality(item);
     var rest = variantDetail(item);
+    var upgrade = upgradeOf(item);
     var cls = 'row' + (profit ? ' profit' : (change > 0 ? ' up' : (change < 0 ? ' down' : '')));
     var changeCls = change > 0 ? 'up' : (change < 0 ? 'down' : '');
     var html = '<article class="' + cls + '">';
@@ -239,6 +256,7 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
     html += '<div class="metrics">';
     html += '<span class="pill ' + changeCls + '">' + (change > 0 ? '↑ ' : change < 0 ? '↓ ' : '') + pct(change) + ' за сутки</span>';
     html += '<span class="pill ' + tr.cls + '">' + esc(tr.text) + '</span>';
+    if (upgrade !== null) html += '<span class="pill blue">точка +' + upgrade + '</span>';
     if (item.sales != null) html += '<span class="pill">продаж ' + esc(item.sales) + ' / 24ч</span>';
     html += '</div>';
     if (trade && Number(trade.roi) >= minRoi() && Number(trade.gain) > 0) {
