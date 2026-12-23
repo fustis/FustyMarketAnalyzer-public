@@ -9,6 +9,7 @@ GITHUB_DATA_BRANCH = "main"
 GITHUB_DISPATCH_REPO = "fustis/FustyMarketAnalyzer-public"
 GITHUB_DISPATCH_WORKFLOW = "collect.yml"
 GITHUB_DISPATCH_REF = "main"
+MINIAPP_URL = "https://fusty-market-bot.fusty-market-bot.workers.dev:8443/app"
 
 [triggers]
 crons = ["*/5 * * * *"]
