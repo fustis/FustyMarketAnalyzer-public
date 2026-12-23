@@ -256,7 +256,10 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
     var filtered = sortItems(items.filter(function (x) { return x && !x.stale && matchesTab(x) && matchesQuery(x); }));
     var list = document.getElementById('list');
     if (!filtered.length) {
-      list.innerHTML = '<div class="empty">Нет позиций по этому фильтру</div>';
+      var msg = !items.length
+        ? 'Сейчас нет свежих ликвидных позиций. STALZONE API мог задержать данные — приложение обновляется автоматически.'
+        : 'Нет позиций по этому фильтру';
+      list.innerHTML = '<div class="empty">' + msg + '</div>';
     } else {
       list.innerHTML = filtered.map(itemHtml).join('');
     }
