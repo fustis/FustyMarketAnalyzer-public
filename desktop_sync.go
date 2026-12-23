@@ -144,7 +144,7 @@ func (a *App) applyCloud(b SyncBundle) error {
 			checked[id] = 0
 		}
 	}
-	var newest int64
+	var newest, newestSale, newestLot int64
 	for _, s := range b.Snapshots {
 		item, ok := a.items[s.ID]
 		if !ok || outdated(s, item) {
@@ -152,6 +152,15 @@ func (a *App) applyCloud(b SyncBundle) error {
 		}
 		if max(s.HistoryAsOf, s.LotsAsOf, s.Checked, s.LotChecked) > now+120 {
 			return errors.New("время данных облака опережает часы компьютера")
+		}
+		s.normalize(now)
+		if len(s.Sales) > 0 && s.Sales[0].Time > newestSale {
+			newestSale = s.Sales[0].Time
+		}
+		for _, l := range s.Lots {
+			if l.Start > newestLot {
+				newestLot = l.Start
+			}
 		}
 		at := s.HistoryAsOf
 		if s.Failure != "" {
@@ -193,6 +202,12 @@ func (a *App) applyCloud(b SyncBundle) error {
 	a.cloud.Region = b.Region
 	a.cloud.NewestLots = newest
 	a.cloudTimes = checked
+	if newestSale > a.newestSale {
+		a.newestSale = newestSale
+	}
+	if newestLot > a.newestLot {
+		a.newestLot = newestLot
+	}
 	return nil
 }
 
