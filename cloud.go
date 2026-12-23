@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.5.4"
+const appVersion = "1.5.5"
 
 // Secrets are accepted from the environment for headless CI runs and never
 // written to disk. Local desktop runs keep using the protected credentials file.
