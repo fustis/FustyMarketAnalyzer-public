@@ -76,16 +76,6 @@ jobs:
           test -s "$FMA_STATE_DIR/latest.json"
           gzip -t "$FMA_STATE_DIR/app-sync.json.gz"
 
-      - name: Evaluate Telegram alerts
-        id: alerts
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          set -euo pipefail
-          python3 scripts/alerts.py --previous data/latest.json \
-            --current "$FMA_STATE_DIR/latest.json" --state "$FMA_STATE_DIR/alert_state.json"
-
       - name: Publish to private data repository
         if: ${{ !cancelled() && (steps.snapshot.outcome == 'success' || steps.snapshot.outcome == 'failure') }}
         env:
