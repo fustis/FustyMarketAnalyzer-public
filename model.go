@@ -221,8 +221,14 @@ func variant(i Item, attrs map[string]any) string {
 	}
 	q := field("qlt", "rarity", "quality")
 	p := field("ptn", "upgrade_level", "level")
-	if i.Cat == "artefact" && (q == "" || p == "") {
-		return "?"
+	if i.Cat == "artefact" {
+		if q == "" {
+			return "?"
+		}
+		// The API omits ptn for artifacts at upgrade level +0.
+		if p == "" {
+			p = "0"
+		}
 	}
 	if i.Cat == "weapon_modules" && q == "" {
 		return "?"
