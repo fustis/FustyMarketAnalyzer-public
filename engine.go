@@ -33,6 +33,7 @@ type App struct {
 	cloudRefresh           chan struct{}
 	warning, focus         string
 	lastError, lastSuccess int64
+	newestSale             int64
 	changes                uint64
 	completed              int // successful writes in this process, excluding the seed cache
 	opened                 sync.Once
@@ -68,6 +69,7 @@ func metaFor(s Snapshot, item Item, c Config, now int64) *meta {
 func (a *App) load() error {
 	now := timestamp()
 	a.order, a.items = catalog(a.cfg.Region)
+	a.newestSale = 0
 	a.status = map[string]*meta{}
 	for _, it := range a.order {
 		a.status[it.ID] = &meta{}
@@ -84,6 +86,9 @@ func (a *App) load() error {
 				return
 			}
 			s.normalize(now)
+			if len(s.Sales) > 0 && s.Sales[0].Time > a.newestSale {
+				a.newestSale = s.Sales[0].Time
+			}
 			m := metaFor(s, it, a.cfg, now)
 			if m.due <= now && now-s.Checked > 1200 && !m.skip {
 				m.verified = false
@@ -389,11 +394,15 @@ func (a *App) work(t task) {
 	s.VariantSchema = variantSchema
 	var sales []Sale
 	var lots []Lot
+	var fetchedNewest int64
 	now := timestamp()
 	// When history is already fresh, priority items can receive a lot-only update.
 	skipHistory := old.Checked > 0 && now-old.Checked < 55 && qualified(old.Sales, t.cfg, now) && old.Failure == ""
 	if !skipHistory {
 		s, sales, err = a.src.readHistory(t.ctx, t.cfg.Region, t.item, s, t.cfg, t.fast || t.selected)
+		if err == nil && len(s.Sales) > 0 {
+			fetchedNewest = s.Sales[0].Time
+		}
 	}
 	if err == nil && qualified(s.Sales, t.cfg, timestamp()) && t.ctx.Err() == nil {
 		s, lots, err = a.src.readLots(t.ctx, t.cfg.Region, t.item, s)
@@ -537,6 +546,9 @@ func (a *App) work(t task) {
 		a.completed++
 	}
 	a.status[t.item.ID] = newMeta
+	if fetchedNewest > a.newestSale {
+		a.newestSale = fetchedNewest
+	}
 	a.changes++
 }
 
@@ -546,6 +558,7 @@ type State struct {
 	Config                                                                Config
 	Rate                                                                  RateInfo
 	Now, LastSuccess                                                      int64
+	NewestSale                                                            int64
 	Version                                                               uint64
 	Ready, Paused                                                         bool
 	Warning                                                               string
@@ -556,7 +569,7 @@ type State struct {
 func (a *App) state() State {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	st := State{Config: a.cfg, Rate: a.src.rate.state(), Now: timestamp(), Version: a.changes, Ready: a.enabled, Paused: a.paused, Warning: a.warning, LastSuccess: a.lastSuccess, Total: len(a.order), Rows: []Row{}}
+	st := State{Config: a.cfg, Rate: a.src.rate.state(), Now: timestamp(), Version: a.changes, Ready: a.enabled, Paused: a.paused, Warning: a.warning, LastSuccess: a.lastSuccess, NewestSale: a.newestSale, Total: len(a.order), Rows: []Row{}}
 	st.Platform = runtime.GOOS
 	if a.cloudRefresh != nil {
 		c := a.cloud
