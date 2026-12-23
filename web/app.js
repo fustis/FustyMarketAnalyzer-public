@@ -48,6 +48,8 @@ function qualityInfo(r){
 const qualityBadge=r=>{const q=qualityInfo(r);return q?`<span class="qbadge q-${q.cls}" title="Качество артефакта: ${esc(q.name)}">${esc(q.name)}</span>`:''};
 const variantDetail=r=>{const q=qualityInfo(r);if(!q)return r?.Variant||'';return String(r.Variant||'').replace(/^Кач\.\s*\d+\s*·?\s*/,'');};
 const variantLabel=r=>{const q=qualityInfo(r);const rest=variantDetail(r);return q?[q.name,rest].filter(Boolean).join(' · '):(r?.Variant||'');};
+const MIN_ARTIFACT_PRICE=100000;
+const artifactResaleOk=r=>r?.Cat!=='artefact'||Math.max(Number(r.Ask)||0,Number(r.Median)||0)>=MIN_ARTIFACT_PRICE;
 let feedTicket=0,feedTimer=null,feedKey='',listHTML='';
 let S=null,D=null,view='market',key=localStorage.getItem('fma.last')||'',list='all',span='24h',series='Median',book='lots',mode='flip',pageFilter='',pageSort='',pageQuery='',pageQuality='',modal='',eventList=[],exit=false;
 let noticeTimer,requestID=0,lock=false,manualLot=null,renderedVersion='',scrollMemo=null,pollID=0;
@@ -55,7 +57,7 @@ const drafts=new Map();
 let focusSent='';
 const active=()=>S?.Rows.find(r=>r.Key===key);
 const favorite=id=>S.Config.Favorites?.includes(id);
-const profits=()=>S.Rows.filter(r=>!r.Stale&&r.Trade?.Qualifies);
+const profits=()=>S.Rows.filter(r=>!r.Stale&&r.Trade?.Qualifies&&artifactResaleOk(r));
 const demandRatio=(n,total)=>cash(n)+' из '+cash(total);
 const trendBadge=t=>`<span class="badge ${t.Direction}">${['up','down'].includes(t.Direction)?icon(t.Direction):''}${secName(t.Direction)}</span>`;
 const miniText=r=>[cat(r.Cat),variantDetail(r)].filter(Boolean).join(' · ');
@@ -101,7 +103,7 @@ function renderHeader(){
  $('#speed').textContent=only?(c.Busy?'Синхронизация…':'Проверка '+compactTime(c.LastSync)):g.Recent+' запр./мин';
  $('#statusLink').textContent=c?(c.Busy?'Загрузка…':c.Error?'Ошибка облака ↗':c.Hybrid?'Облако '+c.Fresh+'/'+c.Total+' ↗':'Статус облака ↗'):'Статус API ↗';
  $('#footTime').textContent='Локальное время '+compactTime(S.Now);
- const msg=!S.Ready?S.Warning:S.Paused?(c?'Синхронизация на этом устройстве приостановлена. ':'Сбор приостановлен. ')+S.Warning:g.ConnectivityIssue?(S.Warning||'Нет ответа от EXBO.')+(g.PausedUntil>S.Now?' Следующая проверка в '+compactTime(g.PausedUntil):' Проверяем связь…'):g.PausedUntil>S.Now?'Пауза EXBO до '+compactTime(g.PausedUntil):c?.Hybrid&&!c.LocalReady?'Локальный сбор выключен. Проверь ключи EXBO в настройках.':cloudNotice();
+ const msg=!S.Ready?S.Warning:S.Paused?(c?'Синхронизация на этом устройстве приостановлена. ':'Сбор приостановлен. ')+S.Warning:g.ConnectivityIssue?(S.Warning||'Нет ответа от EXBO.')+(g.PausedUntil>S.Now?' Следующая проверка в '+compactTime(g.PausedUntil):' Проверяем связь…'):g.PausedUntil>S.Now?'Пауза EXBO до '+compactTime(g.PausedUntil):c?.Hybrid&&!c.LocalReady?'Локальный сбор выключен. Проверь ключи EXBO в настройках.':S.NewestSale&&S.Now-S.NewestSale>20*60&&!S.Rows.length?'STALZONE API не присылает свежие сделки с '+stamp(S.NewestSale)+' ('+ago(S.NewestSale)+'). Данные старше 20 минут скрыты; проверяем автоматически.':cloudNotice();
  $('#warning').hidden=!msg;
  $('#warning').innerHTML=esc(msg)+' <button class="link" data-act="'+(!S.Ready?'connect':'status')+'">Подробнее</button>';
 }
@@ -342,7 +344,7 @@ function buildBar(){
  if($('#tableSort'))$('#tableSort').onchange=e=>{pageSort=e.target.value;renderSecondary()};
  if($('#qualityFilter'))$('#qualityFilter').onchange=e=>{pageQuality=e.target.value;renderSecondary()};
  $('#footnote').textContent={
-  flip:`Комиссия ${cash(c.Fee)}%, дополнительные расходы ${rub(c.Extra)} на лот, шаг ${rub(c.Step)} за штуку. ${c.Budget?'Бюджет до '+rub(c.Budget)+'. ':''}Цель от ${rub(c.MinProfit||1)} прибыли и ${cash(c.MinROI)}%. «Есть спрос» оставляет позиции с полным списком лотов и минимум тремя продажами по цене выхода или дороже за 2 ч. Перед покупкой проверь лот в игре.`,
+  flip:`Комиссия ${cash(c.Fee)}%, дополнительные расходы ${rub(c.Extra)} на лот, шаг ${rub(c.Step)} за штуку. ${c.Budget?'Бюджет до '+rub(c.Budget)+'. ':''}Цель от ${rub(c.MinProfit||1)} прибыли и ${cash(c.MinROI)}%. «Есть спрос» оставляет позиции с полным списком лотов и минимум тремя продажами по цене выхода или дороже за 2 ч. Артефакты стоимостью ниже ${rub(MIN_ARTIFACT_PRICE)} здесь скрыты; цвет бейджа показывает редкость. Перед покупкой проверь лот в игре.`,
   signals:'Ориентир учитывает треть разницы с прежней медианой, максимум 6%. Если проверок меньше четырёх, оценка предварительная. Нажми на предмет, чтобы открыть его историю.',
   events:'Время обнаружения и время события могут отличаться. Исчезновение лота не считается продажей. Поиск охватывает до 10 000 сохранённых событий. В таблице до 150 совпадений по текущим ликвидным позициям.'
  }[view];
@@ -352,7 +354,7 @@ function renderSecondary(){
  if(!S||view==='market')return;
  let rows=[],head=[],empty='Нет подходящих позиций. Попробуй изменить фильтр.',body='';
  const qualityOk=r=>!pageQuality||String(qualityInfo(r)?.rank??'')===pageQuality;
- const match=r=>qualityOk(r)&&(r.Name+' '+r.ID+' '+r.Variant+' '+variantLabel(r)).toLowerCase().includes(pageQuery);
+  const match=r=>qualityOk(r)&&(view!=='flip'||artifactResaleOk(r))&&(r.Name+' '+r.ID+' '+r.Variant+' '+variantLabel(r)).toLowerCase().includes(pageQuery);
  if(view==='flip'&&pageFilter==='period'){
   ({rows,head,body,empty}=periodTable(match));
  }else if(view==='flip'){
