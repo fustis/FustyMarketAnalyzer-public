@@ -9,6 +9,7 @@
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/charts.js"></script>
+  <script defer src="/daynight.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -21,6 +22,7 @@
       <nav id="nav" aria-label="Разделы">
         <button data-nav="market" class="active"><i data-i="graph"></i>Аукцион</button>
         <button data-nav="flip"><i data-i="exchange"></i>Перепродажа <span id="profitCount"></span></button>
+        <button data-nav="artifacts"><i data-i="gem"></i>Артефакты</button>
         <button data-nav="signals"><i data-i="pulse"></i>Сигналы</button>
         <button data-nav="events"><i data-i="list"></i>Лента</button>
       </nav>
@@ -56,6 +58,7 @@
           <div class="card overview">
             <div id="itemTitle" class="itemtitle"></div>
             <div id="stats" class="stats"></div>
+            <section id="dayNight" aria-label="День и ночь" hidden></section>
             <div class="chartHead">
               <div class="legend"><button data-series="Median" class="active"><span></span>Медиана</button><button data-series="Mean"><span></span>Средняя</button><span class="volLegend">Объём</span></div>
               <div class="segments periods" id="periods"><button data-span="1h">1 ч</button><button data-span="6h">6 ч</button><button data-span="24h" class="active">24 ч</button><button data-span="7d">7 д</button><button data-span="30d">30 д</button></div>
@@ -84,6 +87,7 @@
         <div class="actions"><button class="subtle" data-act="help"><i data-i="info"></i>Как считаем</button><button class="subtle" data-act="settings"><i data-i="filter"></i>Настройки</button></div>
       </div>
       <div id="pagebar"></div>
+      <div id="periodFilters" hidden></div>
       <div class="card fulltable" id="page"></div>
       <p class="note" id="footnote"></p>
     </section>
