@@ -16,7 +16,7 @@ const glyph={
  close:'m6 6 12 12M18 6 6 18',
  arrow:'M4 12h16M14 6l6 6-6 6', up:'M5 17 18 4M6 4h12v12',down:'m5 7 13 13M6 20h12V8',
  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
- box:'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10',
+ box:'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10',gem:'M6 3h12l4 6-10 12L2 9zM2 9h20M12 3l-4 6 4 12 4-12-4-6',
  copy:'M8 8h13v13H8zM3 16V3h13',
  pause:'M8 4v16M16 4v16', go:'M6 4l13 8-13 8z'
 };
@@ -50,6 +50,9 @@ const variantDetail=r=>{const q=qualityInfo(r);if(!q)return r?.Variant||'';retur
 const variantLabel=r=>{const q=qualityInfo(r);const rest=variantDetail(r);return q?[q.name,rest].filter(Boolean).join(' · '):(r?.Variant||'');};
 const MIN_ARTIFACT_PRICE=100000;
 const artifactResaleOk=r=>r?.Cat!=='artefact'||Math.max(Number(r.Ask)||0,Number(r.Median)||0)>=MIN_ARTIFACT_PRICE;
+const upgradeOf=r=>{const p=String(r?.Variant||'').split('·').map(x=>x.trim()).find(x=>/^\+\d+$/.test(x));if(!p)return null;const n=Number(p.slice(1));return Number.isFinite(n)?n:null;};
+const artifactRest=r=>String(r?.Variant||'').split('·').map(x=>x.trim()).filter(x=>x&&!/^Кач\.\s*\d+$/.test(x)&&!/^\+\d+$/.test(x)).join(' · ');
+const artifactIdentity=r=>{const q=qualityBadge(r);const rest=artifactRest(r);return `<div class="tname">${thumb(r)}<div><b>${esc(r.Name)}${q?' '+q:''}</b><small>${packLabel(r)}${rest?' · '+esc(rest):''}</small></div></div>`};
 let feedTicket=0,feedTimer=null,feedKey='',listHTML='';
 let S=null,D=null,view='market',key=localStorage.getItem('fma.last')||'',list='all',span='24h',series='Median',book='lots',mode='flip',pageFilter='',pageSort='',pageQuery='',pageQuality='',modal='',eventList=[],exit=false;
 let noticeTimer,requestID=0,lock=false,manualLot=null,renderedVersion='',scrollMemo=null,pollID=0;
@@ -307,7 +310,7 @@ function syncSegments(){
 }
 function go(next,exactKey=''){
  clearTimeout(feedTimer);feedTicket++;feedKey=exactKey;
- view=next;pageFilter=next==='flip'?'profit':'all';pageSort=next==='flip'?'gain':next==='signals'?'size':'time';pageQuery='';pageQuality='';
+ view=next;pageFilter=next==='flip'?'profit':'all';pageSort=next==='flip'?'gain':next==='artifacts'?'artifact':next==='signals'?'size':'time';pageQuery='';pageQuality='';
  $('#market').hidden=next!=='market';$('#secondary').hidden=next==='market';
  window.scrollTo(0,0);
  syncSegments();
@@ -322,6 +325,7 @@ function buildBar(){
  $('#periodFilters').hidden=true;
  const config={
   flip:['Перепродажа','Учитываем медиану продаж, ближайшего конкурента и комиссию. Суммы в игровых рублях.',[['profit','По цели'],['demand','Есть спрос'],['full','Все лоты'],['all','Все расчёты'],['period','День и ночь']],[['gain','По прибыли'],['roi','По доходности'],['cost','По стоимости'],['demand','По числу продаж']]],
+  artifacts:['Артефакты','Ликвидные артефакты: редкость цветом, точка «+», цены и перепродажа. Сравнивай уровни +0…+15 внутри одного артефакта и редкости.',[['all','Все'],['profit','Выгодные'],['plus10','+10 и выше'],['up','Рост'],['down','Падение']],[['artifact','По артефакту и +'],['upgrade','По точке (+)'],['price','По цене'],['profit','По прибыли'],['move','По изменению']]],
   signals:['Ценовые сигналы','Оценка возврата к обычной цене. Срок и результаты прошлых проверок указаны для каждого размера лота.',[['all','Все'],['up','Рост'],['down','Снижение'],['tested','Есть проверки'],['flat','Стабильно']],[['size','По изменению'],['activity','По активности'],['time','Сначала свежие']]],
   events:['Лента рынка','Новые лоты, сделки и смена минимальной цены с начала наблюдения. Время указано по твоему компьютеру.',[['all','Всё'],['lot','Лоты'],['sale','Сделки'],['price','Изменения цены']],[]]
  }[view];
@@ -345,6 +349,7 @@ function buildBar(){
  if($('#qualityFilter'))$('#qualityFilter').onchange=e=>{pageQuality=e.target.value;renderSecondary()};
  $('#footnote').textContent={
   flip:`Комиссия ${cash(c.Fee)}%, дополнительные расходы ${rub(c.Extra)} на лот, шаг ${rub(c.Step)} за штуку. ${c.Budget?'Бюджет до '+rub(c.Budget)+'. ':''}Цель от ${rub(c.MinProfit||1)} прибыли и ${cash(c.MinROI)}%. «Есть спрос» оставляет позиции с полным списком лотов и минимум тремя продажами по цене выхода или дороже за 2 ч. Артефакты стоимостью ниже ${rub(MIN_ARTIFACT_PRICE)} здесь скрыты; цвет бейджа показывает редкость. Перед покупкой проверь лот в игре.`,
+  artifacts:'Показаны текущие ликвидные артефакты. Цвет бейджа — редкость (Обычный → Уникальный), колонка «Точка» — уровень заточки +N. Строки с одинаковым названием и редкостью идут по возрастанию +: так видно, как меняется цена от +0 к +10/+15. Это информация, не команда покупать; проверь лот в игре.',
   signals:'Ориентир учитывает треть разницы с прежней медианой, максимум 6%. Если проверок меньше четырёх, оценка предварительная. Нажми на предмет, чтобы открыть его историю.',
   events:'Время обнаружения и время события могут отличаться. Исчезновение лота не считается продажей. Поиск охватывает до 10 000 сохранённых событий. В таблице до 150 совпадений по текущим ликвидным позициям.'
  }[view];
@@ -355,7 +360,32 @@ function renderSecondary(){
  let rows=[],head=[],empty='Нет подходящих позиций. Попробуй изменить фильтр.',body='';
  const qualityOk=r=>!pageQuality||String(qualityInfo(r)?.rank??'')===pageQuality;
   const match=r=>qualityOk(r)&&(view!=='flip'||artifactResaleOk(r))&&(r.Name+' '+r.ID+' '+r.Variant+' '+variantLabel(r)).toLowerCase().includes(pageQuery);
- if(view==='flip'&&pageFilter==='period'){
+ if(view==='artifacts'){
+  rows=S.Rows.filter(r=>r.Cat==='artefact'&&!r.Stale&&match(r)&&(
+   pageFilter==='all'||
+   pageFilter==='profit'&&r.Trade?.Qualifies&&r.Trade.Gain>0||
+   pageFilter==='plus10'&&(upgradeOf(r)??-1)>=10||
+   pageFilter==='up'&&((Number(r.Change)||0)>0||r.Trend?.Direction==='up')||
+   pageFilter==='down'&&((Number(r.Change)||0)<0||r.Trend?.Direction==='down')
+  ));
+  const qrank=r=>qualityInfo(r)?.rank??-1;
+  rows.sort((a,b)=>{
+   const ua=upgradeOf(a),ub=upgradeOf(b);
+   if(pageSort==='upgrade')return (ub??-1)-(ua??-1)||String(a.Name).localeCompare(String(b.Name),'ru');
+   if(pageSort==='price')return (Number(b.Ask)||0)-(Number(a.Ask)||0);
+   if(pageSort==='profit')return (b.Trade?.Gain??-Infinity)-(a.Trade?.Gain??-Infinity);
+   if(pageSort==='move')return Math.abs(Number(b.Change)||0)-Math.abs(Number(a.Change)||0);
+   return String(a.Name).localeCompare(String(b.Name),'ru')||qrank(a)-qrank(b)||((ua??-1)-(ub??-1))||String(a.Variant||'').localeCompare(String(b.Variant||''),'ru');
+  });
+  head=['Предмет','Точка','Выкуп','Медиана','Изм. 24ч','Продажи','Лоты','Перепродажа','Проверка'];
+  body=rows.map(r=>{
+   const up=upgradeOf(r),t=r.Trade;
+   const upHtml=up===null?'—':`<span class="upgradeLevel ${up>=10?'high':''}">+${up}</span>`;
+   const tradeHtml=t?`<b class="${t.Gain>0?(t.Qualifies?'plus':''):'minus'}">${signed(t.Gain)}${rub(t.Gain)}</b><small class="cellSub ${t.Qualifies?'plus':''}">${pct(t.ROI)}</small>`:'—';
+   return `<tr data-key="${esc(r.Key)}"><td>${artifactIdentity(r)}</td><td>${upHtml}</td><td>${rub(r.Ask)}</td><td>${rub(r.Median)}</td><td class="${tone(r.Change)}">${pct(r.Change)}</td><td>${cash(r.Sales)}</td><td>${cash(r.Offers)}</td><td>${tradeHtml}</td><td>${ago(r.LotChecked)}</td></tr>`;
+  }).join('');
+  empty='Нет ликвидных артефактов по этому фильтру. Попробуй изменить редкость, точку или поиск.';
+ }else if(view==='flip'&&pageFilter==='period'){
   ({rows,head,body,empty}=periodTable(match));
  }else if(view==='flip'){
   rows=S.Rows.filter(r=>!r.Stale&&r.Trade&&match(r)&&(pageFilter==='all'||(r.Trade.Qualifies&&(pageFilter==='profit'||!r.PartialLots&&(pageFilter==='full'||r.Trade.RecentAtTarget>=3)))));
