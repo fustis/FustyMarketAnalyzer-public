@@ -43,13 +43,13 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
 .price b{display:block;font-size:14px}
 .price small{font-size:10.5px;color:var(--muted)}
 .badge{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;font-size:10px;font-weight:650;vertical-align:middle;margin-left:4px;white-space:nowrap;background:#2a3036;color:#b1bac4}
-.q-ordinary{background:#2a3036;color:#b1bac4}
-.q-unordinary{background:#223a26;color:#8fe08a}
-.q-special{background:#1d344d;color:#86befc}
-.q-rare{background:#32254d;color:#c9a7ff}
-.q-exclusive{background:#422d1b;color:#ffb26b}
-.q-legendary{background:#4a1f1f;color:#ff9c8a}
-.q-unique{background:#3d2247;color:#ff9df0}
+.q-ordinary{background:#2b3440;color:#c8d2e0}
+.q-unordinary{background:#1f3a27;color:#6fd67a}
+.q-special{background:#18364d;color:#58b8ff}
+.q-rare{background:#322454;color:#b58cff}
+.q-exclusive{background:#422a18;color:#ff9f5a}
+.q-legendary{background:#3f3217;color:#ffc84a}
+.q-unique{background:#47202e;color:#ff6f91}
 .metrics{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .pill{font-size:11px;padding:3px 7px;border-radius:6px;background:var(--sub);color:var(--muted)}
 .pill.up{color:var(--green);background:#1c2c1e}
@@ -168,7 +168,9 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
   }
   function isProfit(item) {
     var t = item && item.trade;
-    return !!(t && Number(t.roi) >= minRoi() && Number(t.gain) >= 500);
+    if (!(t && Number(t.roi) >= minRoi() && Number(t.gain) >= 500)) return false;
+    if (item.category === 'artefact' && Math.max(Number(item.ask) || 0, Number(item.median) || 0) < 100000) return false;
+    return true;
   }
   function trendLabel(item) {
     var tr = (item && item.trend) || {};
