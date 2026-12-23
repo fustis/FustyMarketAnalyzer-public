@@ -285,6 +285,19 @@ func artifactQuality(variant string) (int, string) {
 	return n, "Кач. " + m[1]
 }
 
+func artifactUpgrade(variant string) (int, bool) {
+	for _, part := range strings.Split(variant, "·") {
+		p := strings.TrimSpace(part)
+		if len(p) > 1 && p[0] == '+' {
+			n, err := strconv.Atoi(p[1:])
+			if err == nil && n >= 0 && n <= 99 {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
 // Merge by multiset. The API has no public sale ID. Two identical rows in one
 // page are two trades, the same page arriving twice is a single observation.
 func mergeSales(newest, stored []Sale) ([]Sale, []Sale, bool) {
