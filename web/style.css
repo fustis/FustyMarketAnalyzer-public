@@ -515,3 +515,5 @@ tbody tr[data-ladder-id]{cursor:pointer}
 
 #pagebar{flex-wrap:wrap;row-gap:10px}
 .barend{flex-wrap:wrap;min-width:0}
+
+.staleOffer td{background:rgba(255,196,74,.035)}
