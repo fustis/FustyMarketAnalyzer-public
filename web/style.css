@@ -519,3 +519,4 @@ tbody tr[data-ladder-id]{cursor:pointer}
 
 .staleOffer td{background:rgba(255,196,74,.035)}
 tbody tr[data-offer-artifact]{cursor:pointer}
+tbody tr[data-item-id]{cursor:pointer}
