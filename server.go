@@ -188,6 +188,32 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		})
 		send(w, 200, map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "offers": offers})
 	})
+	mux.HandleFunc("GET /api/item-offers", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.RLock()
+		items := make(map[string]Item)
+		for id, item := range a.items {
+			if item.Cat != "artefact" {
+				items[id] = item
+			}
+		}
+		cfg := a.cfg
+		a.mu.RUnlock()
+		now := timestamp()
+		var offers []ItemOffer
+		err := a.db.all(cfg.Region, func(s Snapshot) {
+			item, ok := items[s.ID]
+			if !ok {
+				return
+			}
+			offers = append(offers, buildItemOffersForItem(item, s, cfg, now)...)
+		})
+		if err != nil {
+			problem(w, 500, "не удалось прочитать снимки предметов")
+			return
+		}
+		sortItemOffers(offers)
+		send(w, 200, map[string]any{"region": cfg.Region, "now": now, "fee": cfg.Fee, "extra": cfg.Extra, "catalog_items": len(items), "offers": offers})
+	})
 	mux.HandleFunc("GET /api/series", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		span := map[string]int64{"1h": hour, "6h": 6 * hour, "24h": day, "7d": 7 * day, "30d": 30 * day}[q.Get("span")]
@@ -327,6 +353,33 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 				}
 				m.priority = true
 			}
+		case "refresh_all":
+			if a.paused {
+				problem(w, 409, "Сначала возобнови синхронизацию")
+				return
+			}
+			now := timestamp()
+			queued := 0
+			if !a.cloudOnly && a.enabled {
+				for id, m := range a.status {
+					it, ok := a.items[id]
+					if !ok || m.busy || m.priority || a.cloudFresh(id, now) {
+						continue
+					}
+					if it.Cat == "artefact" || len(m.rows) > 0 {
+						m.due = now
+						m.priority = true
+						queued++
+					}
+				}
+			}
+			cloudRequested := false
+			if a.cloudRefresh != nil && !a.cloud.Busy && len(a.cloudRefresh) == 0 && a.cloud.LastAttempt+5 <= now {
+				a.requestCloud()
+				cloudRequested = true
+			}
+			send(w, 200, map[string]any{"queued": queued, "cloud": cloudRequested})
+			return
 		case "exit":
 			go func() { time.Sleep(200 * time.Millisecond); exit() }()
 		default:
