@@ -85,7 +85,7 @@ function nativeInfo(o,fee,extra){
  const gross=Number(o.native.median)*Number(o.amount);
  const feeAmount=Math.ceil(gross*fee/100-1e-8)+extra;
  const net=gross-feeAmount-Number(o.price);
- return {...o.native,net,roi:Number(o.price)>0?100*net/Number(o.price):NaN,disc:Number(o.unit)>0?100*(1-Number(o.unit)/Number(o.native.median)):NaN,sales24:Number(o.native.sales_24)||0,sales7:Number(o.native.sales_7)||0,above24:Number(o.native_above_24)||0,above7:Number(o.native_above_7)||0};
+ return {...o.native,gross,feeAmount,saleAfterFee:gross-feeAmount,net,roi:Number(o.price)>0?100*net/Number(o.price):NaN,disc:Number(o.unit)>0?100*(1-Number(o.unit)/Number(o.native.median)):NaN,sales24:Number(o.native.sales_24)||0,sales7:Number(o.native.sales_7)||0,above24:Number(o.native_above_24)||0,above7:Number(o.native_above_7)||0};
 }
 function offerCompare(x,y,sort){
  const a=x.target,b=y.target;
@@ -105,9 +105,9 @@ function offerRowHtml(o,t,nat){
  const low=t.basis==='7д'||Number(t.sales_24||0)<3;
  const expires=o.end>S.Now?duration(o.end-S.Now):'истёк';
  const costLine=t.upgradeCost>0?`<small class="cellSub">− заточка ${rub(t.upgradeCost)}</small>`:'';
- const native=!nat?'<span class="cellSub">нет продаж на точке</span>':`<span class="upgradeLevel ${o.upgrade>=10?'high':''}">+${o.upgrade}</span> <b>${rub(nat.median)}</b><small class="cellSub ${nat.disc>=0?'plus':'minus'}">${nat.disc>=0?'дешевле на ':'дороже на '}${cash(Math.abs(nat.disc),1)}%${nat.basis==='7д'?' · 7д':''}</small><small class="cellSub ${tone(nat.net)}">${nat.net>=0?'+':''}${rub(nat.net)} · ${pct(nat.roi)}</small><small class="cellSub">выше цены: ${cash(nat.above24)} / ${cash(nat.sales24)} сд. 24ч</small>`;
+ const native=!nat?'<span class="cellSub">нет продаж на точке</span>':`<span class="upgradeLevel ${o.upgrade>=10?'high':''}">+${o.upgrade}</span> <b>${rub(nat.median)}${o.amount>1?'/шт':''}</b><small class="cellSub ${nat.disc>=0?'plus':'minus'}">${nat.disc>=0?'дешевле на ':'дороже на '}${cash(Math.abs(nat.disc),1)}%${nat.basis==='7д'?' · 7д':''}</small>${o.amount>1?`<small class="cellSub">лот ${rub(nat.gross)} · после комиссии ${rub(nat.saleAfterFee)}</small>`:''}<small class="cellSub ${tone(nat.net)}">${nat.net>=0?'+':''}${rub(nat.net)} · ${pct(nat.roi)}</small><small class="cellSub">выше цены: ${cash(nat.above24)} / ${cash(nat.sales24)} сд. 24ч</small>`;
  const attrs=`data-ladder-id="${esc(o.id)}" data-ladder-rank="${Number(o.quality_rank)}" data-ladder-target="${Number(t.level)}" data-ladder-cost="${Number(upgradeCost)}"`;
- return `<tr ${attrs}${o.stale?' class="staleOffer"':''}><td><div class="tname">${thumb({ID:o.id})}<div><b>${esc(o.name)} ${qualityBadge(q)}</b><small>×${cash(o.amount)} · ${esc(rest||o.variant)}</small></div></div></td><td><b>${rub(o.price)}</b><small class="cellSub">${o.amount>1?cash(o.amount)+' × '+rub(o.unit)+'/шт':'1 шт.'}</small><small class="cellSub">до ${compactTime(o.end)} · ${expires}</small></td><td>${native}</td><td>${level}<small class="cellSub">${rub(t.median)}${o.amount>1?'/шт':''} · ${sub}</small>${o.amount>1?`<small class="cellSub">лот ${rub(t.median*o.amount)}</small>`:''}</td><td class="${tone(t.net)}"><b>${signed(t.net)}${rub(t.net)}</b><small class="cellSub ${tone(t.roi)}">${pct(t.roi)}</small>${costLine}</td><td><b>${cash(t.sales_24||0)}</b> сд. 24ч<small class="cellSub">7д: ${cash(t.sales_7||0)} · цель по ${esc(t.basis)}${low?' · <span class="warnDot">мало сделок</span>':''}</small></td><td>${cash(t.offers||0)} лот.<small class="cellSub">${t.ask>0?'мин. '+rub(t.ask):'нет выкупа'}</small></td><td>${o.stale?'<span class="warnDot">устарел</span> ':''}${ago(o.checked)}</td></tr>`;
+ return `<tr ${attrs}${o.stale?' class="staleOffer"':''}><td><div class="tname">${thumb({ID:o.id})}<div><b>${esc(o.name)} ${qualityBadge(q)}</b><small>×${cash(o.amount)} · ${esc(rest||o.variant)}</small></div></div></td><td><b>${rub(o.price)}</b><small class="cellSub">${o.amount>1?cash(o.amount)+' × '+rub(o.unit)+'/шт':'1 шт.'}</small><small class="cellSub">до ${compactTime(o.end)} · ${expires}</small></td><td>${native}</td><td>${level}<small class="cellSub">${rub(t.median)}${o.amount>1?'/шт':''} · ${sub}</small>${o.amount>1?`<small class="cellSub">лот ${rub(t.median*o.amount)} · после комиссии ${rub(t.median*o.amount-t.feeAmount)}</small>`:''}</td><td class="${tone(t.net)}"><b>${signed(t.net)}${rub(t.net)}</b><small class="cellSub ${tone(t.roi)}">${pct(t.roi)}</small>${costLine}</td><td><b>${cash(t.sales_24||0)}</b> сд. 24ч<small class="cellSub">7д: ${cash(t.sales_7||0)} · цель по ${esc(t.basis)}${low?' · <span class="warnDot">мало сделок</span>':''}</small></td><td>${cash(t.offers||0)} лот.<small class="cellSub">${t.ask>0?'мин. '+rub(t.ask):'нет выкупа'}</small></td><td>${o.stale?'<span class="warnDot">устарел</span> ':''}${ago(o.checked)}</td></tr>`;
 }
 function itemStats(o,fee,extra){
  const t=o.target;
@@ -115,7 +115,7 @@ function itemStats(o,fee,extra){
  const gross=Number(t.median)*Number(o.amount);
  const feeAmount=Math.ceil(gross*fee/100-1e-8)+extra;
  const net=gross-feeAmount-Number(o.price);
- return {...t,net,roi:Number(o.price)>0?100*net/Number(o.price):NaN,disc:Number(o.unit)>0?100*(1-Number(o.unit)/Number(t.median)):NaN,sales24:Number(t.sales_24)||0,sales7:Number(t.sales_7)||0,offers:Number(t.offers)||0,ask:Number(t.ask)||0};
+ return {...t,gross,feeAmount,saleAfterFee:gross-feeAmount,net,roi:Number(o.price)>0?100*net/Number(o.price):NaN,disc:Number(o.unit)>0?100*(1-Number(o.unit)/Number(t.median)):NaN,sales24:Number(t.sales_24)||0,sales7:Number(t.sales_7)||0,offers:Number(t.offers)||0,ask:Number(t.ask)||0};
 }
 function itemOfferCompare(x,y,sort){
  const a=x.s,b=y.s;
@@ -130,55 +130,74 @@ function itemOfferRowHtml(o,s){
  const q=o.quality?{Quality:o.quality,QualityRank:Number(o.quality_rank)}:null;
  const expires=o.end>S.Now?duration(o.end-S.Now):'истёк';
  const disc=s.disc;
- const market=`<b>${rub(s.median)}</b><small class="cellSub ${disc>=0?'plus':'minus'}">${disc>=0?'дешевле на ':'дороже на '}${cash(Math.abs(disc),1)}%${s.basis==='7д'?' · 7д':''}</small><small class="cellSub ${tone(s.net)}">${s.net>=0?'+':''}${rub(s.net)} · ${pct(s.roi)}</small><small class="cellSub">выше цены: ${cash(o.above_24||0)} / ${cash(s.sales24)} сд. 24ч</small>`;
+ const market=`<b>${rub(s.median)}${o.amount>1?'/шт':''}</b><small class="cellSub ${disc>=0?'plus':'minus'}">${disc>=0?'дешевле на ':'дороже на '}${cash(Math.abs(disc),1)}%${s.basis==='7д'?' · 7д':''}</small>${o.amount>1?`<small class="cellSub">итого за лот: ${rub(s.gross)} · после комиссии ${rub(s.saleAfterFee)}</small>`:`<small class="cellSub">после комиссии: ${rub(s.saleAfterFee)}</small>`}<small class="cellSub ${tone(s.net)}">чистыми ${s.net>=0?'+':''}${rub(s.net)} · ${pct(s.roi)}</small><small class="cellSub">выше цены: ${cash(o.above_24||0)} / ${cash(s.sales24)} сд. 24ч</small>`;
  return `<tr data-row-key="${esc(o.row_key)}"${o.stale?' class="staleOffer"':''}><td><div class="tname">${thumb({ID:o.id})}<div><b>${esc(o.name)}${q?' '+qualityBadge(q):''}</b><small>${esc(cat(o.cat))} · ×${cash(o.amount)}</small></div></div></td><td><b>${rub(o.price)}</b><small class="cellSub">${o.amount>1?cash(o.amount)+' × '+rub(o.unit)+'/шт':'1 шт.'}</small><small class="cellSub">до ${compactTime(o.end)} · ${expires}</small></td><td>${market}</td><td><b>${cash(s.sales24)}</b> сд. 24ч<small class="cellSub">7д: ${cash(s.sales7)} · ${esc(s.basis)}${s.sales24<3?' · <span class="warnDot">мало сделок</span>':''}</small></td><td>${cash(s.offers)} лот.<small class="cellSub">${s.ask>0?'мин. '+rub(s.ask):'нет выкупа'}</small></td><td>${o.stale?'<span class="warnDot">устарел</span> ':''}${ago(o.checked)}</td></tr>`;
 }
-async function loadItemOffers(force=false){
+async function loadItemOffers(force=false,auto=false){
  if(itemOfferLoading)return;
  if(!force&&itemOfferRows&&S&&S.Now-itemOfferLoadedAt<60)return;
  itemOfferLoading=true;itemOfferError='';
- if(view==='flip'&&pageFilter==='items')renderSecondary();
+ const prev=itemOfferRows,prevKeys=prev?new Set(prev.map(o=>o.key)):null;
+ if(view==='flip'&&pageFilter==='items'&&!auto)renderSecondary();
  try{
   const res=await ask('item-offers');
-  itemOfferMeta=res;itemOfferRows=res.offers||[];itemOfferLoadedAt=Number(res.now)||S.Now||0;
+  const rows=res.offers||[];
+  if(prevKeys){
+   const added=rows.reduce((n,o)=>prevKeys.has(o.key)?n:n+1,0);
+   itemOfferNew=added;itemOfferDiffReady=true;
+   if(!auto)toast(added>0?`Новых предметов: +${added} (всего ${rows.length})`:`Новых предметов нет (всего ${rows.length})`);
+  }else{itemOfferNew=0;itemOfferDiffReady=false;}
+  itemOfferMeta=res;itemOfferRows=rows;itemOfferLoadedAt=Number(res.now)||S.Now||0;
  }catch(e){itemOfferError=e.message||'Ошибка загрузки';}
  finally{itemOfferLoading=false;if(view==='flip'&&pageFilter==='items')renderSecondary();}
 }
 async function refreshData(){
- if(!S)return;
- refreshTimers.forEach(clearTimeout);refreshTimers=[];
- const res=await ctrl('refresh_all');
- offerLoadedAt=0;itemOfferLoadedAt=0;
- await sync(true);
- if(view==='flip'&&pageFilter==='offers')await loadArtifactOffers(true);
- else if(view==='flip'&&pageFilter==='items')await loadItemOffers(true);
- else if(view!=='market')renderSecondary();
- const q=res&&typeof res==='object'&&res.queued!=null?Number(res.queued)||0:0;
- const cloud=res&&typeof res==='object'&&res.cloud;
- toast(q>0?`Обновляем: ${q} позиций в очереди${cloud?' и облако':''}`:'Запросили свежие данные');
- for(const ms of [4000,10000,18000])refreshTimers.push(setTimeout(async()=>{
-  if(exit)return;
-  try{
-   offerLoadedAt=0;itemOfferLoadedAt=0;await sync(true);
-   if(view==='flip'&&pageFilter==='offers')await loadArtifactOffers(true);
-   else if(view==='flip'&&pageFilter==='items')await loadItemOffers(true);
-  }catch(e){}
- },ms));
+ if(!S||refreshing)return;
+ refreshing=true;$$('[data-act="refreshData"]').forEach(b=>b.disabled=true);
+ try{
+  refreshTimers.forEach(clearTimeout);refreshTimers=[];
+  const res=await ctrl('refresh_all');
+  await sync(true);
+  offerLoadedAt=0;itemOfferLoadedAt=0;
+  if(view==='flip'&&pageFilter==='offers')await loadArtifactOffers(true,false);
+  else if(view==='flip'&&pageFilter==='items')await loadItemOffers(true,false);
+  else if(view!=='market')renderSecondary();
+  const q=res&&typeof res==='object'&&res.queued!=null?Number(res.queued)||0:0;
+  const cloud=res&&typeof res==='object'&&res.cloud;
+  if(!(view==='flip'&&(pageFilter==='offers'||pageFilter==='items')))toast(q>0?`Обновляем: ${q} позиций в очереди${cloud?' и облако':''}`:'Запросили свежие данные');
+  for(const ms of [4000,10000,18000])refreshTimers.push(setTimeout(async()=>{
+   if(exit)return;
+   try{
+    offerLoadedAt=0;itemOfferLoadedAt=0;await sync(true);
+    if(view==='flip'&&pageFilter==='offers')await loadArtifactOffers(true,true);
+    else if(view==='flip'&&pageFilter==='items')await loadItemOffers(true,true);
+   }catch(e){}
+  },ms));
+ }finally{refreshing=false;$$('[data-act="refreshData"]').forEach(b=>b.disabled=false);}
 }
-async function loadArtifactOffers(force=false){
+async function loadArtifactOffers(force=false,auto=false){
  if(offerLoading)return;
  if(!force&&offerRows&&S&&S.Now-offerLoadedAt<60)return;
  offerLoading=true;offerError='';
- if(view==='flip'&&pageFilter==='offers')renderSecondary();
+ const prev=offerRows,prevKeys=prev?new Set(prev.map(o=>o.key)):null;
+ if(view==='flip'&&pageFilter==='offers'&&!auto)renderSecondary();
  try{
   const res=await ask('artifact-offers');
-  offerMeta=res;offerRows=res.offers||[];offerLoadedAt=Number(res.now)||S.Now||0;
+  const rows=res.offers||[];
+  if(prevKeys){
+   const added=rows.reduce((n,o)=>prevKeys.has(o.key)?n:n+1,0);
+   offerNew=added;offerDiffReady=true;
+   if(!auto)toast(added>0?`Новых лотов артов: +${added} (всего ${rows.length})`:`Новых лотов артов нет (всего ${rows.length})`);
+  }else{offerNew=0;offerDiffReady=false;}
+  offerMeta=res;offerRows=rows;offerLoadedAt=Number(res.now)||S.Now||0;
  }catch(e){offerError=e.message||'Ошибка загрузки';}
  finally{offerLoading=false;if(view==='flip'&&pageFilter==='offers')renderSecondary();}
 }
 let feedTicket=0,feedTimer=null,feedKey='',listHTML='';
 let offerRows=null,offerMeta=null,offerLoadedAt=0,offerLoading=false,offerError='',offerShown=300,offerMode='best',offerScope='positive100',upgradeCost=Math.max(0,Number(localStorage.getItem('fma.upgradeCost'))||0);
 let itemOfferRows=null,itemOfferMeta=null,itemOfferLoadedAt=0,itemOfferLoading=false,itemOfferError='',itemOfferShown=300,itemScope='positive',itemCat='',refreshTimers=[];
+let offerNew=0,offerDiffReady=false,itemOfferNew=0,itemOfferDiffReady=false,refreshing=false;
+const AUTO_OFFER_MS=30000;
 const OFFER_PAGE=300;
 let S=null,D=null,view='market',key=localStorage.getItem('fma.last')||'',list='all',span='24h',series='Median',book='lots',mode='flip',pageFilter='',pageSort='',pageQuery='',pageQuality='',modal='',eventList=[],exit=false;
 let noticeTimer,requestID=0,lock=false,manualLot=null,renderedVersion='',scrollMemo=null,pollID=0;
@@ -520,7 +539,7 @@ function buildBar(){
   signals:'Ориентир учитывает треть разницы с прежней медианой, максимум 20%. Если проверок меньше четырёх, оценка предварительная. Нажми на предмет, чтобы открыть его историю.',
   events:'Время обнаружения и время события могут отличаться. Исчезновение лота не считается продажей. Поиск охватывает до 10 000 сохранённых событий. В таблице до 150 совпадений по текущим ликвидным позициям.'
  };
- $('#footnote').textContent=isOffers?`Каждый активный лот артефакта из каталога (артефакты без активных лотов не попадают), включая устаревшие снимки с пометкой «устарел»; «Выгодные от 100 000 ₽» скрывает лоты дешевле 100 000 ₽ (полный список — «Все лоты»). «Своя точка» — медиана той же редкости и точки: «дешевле на X%» и чистая прибыль после комиссии ${cash(c.Fee)}% при продаже по медиане; «выше цены» — сколько сделок за 24ч прошло по цене выше этого лота. «Цель» — выбранная точка (+10/+15 или без заточки), чистыми = цена цели − комиссия − цена лота − заточка. Малый выбор сделок помечен «мало сделок». Это оценка по прошлым продажам, не гарантия; проверь лот в игре.`:isItems?`Ликвидные не-артефакты: каждый активный лот от ${rub(MIN_ITEM_OFFER_PRICE)} целиком, прошедший порог ликвидности (${cash(c.Sales)} сделок за 24ч, активность ${c.Hours} ч, свежесть ${c.FreshHours} ч). «Своя точка» — медиана продаж той же позиции и размера пачки: «дешевле на X%», чистыми после комиссии ${cash(c.Fee)}% и ROI, «выше цены» — сколько сделок 24ч прошло по цене выше этого лота. Устаревшие снимки помечены. Это оценка по прошлым продажам, не гарантия; проверь лот в игре.`:(notes[view]||'');
+ $('#footnote').textContent=isOffers?`Каждый активный лот артефакта из каталога (артефакты без активных лотов не попадают), включая устаревшие снимки с пометкой «устарел»; «Выгодные от 100 000 ₽» скрывает лоты дешевле 100 000 ₽ (полный список — «Все лоты»). «Своя точка» — медиана той же редкости и точки: «дешевле на X%» и чистая прибыль после комиссии ${cash(c.Fee)}% при продаже по медиане; «выше цены» — сколько сделок за 24ч прошло по цене выше этого лота. «Цель» — выбранная точка (+10/+15 или без заточки), чистыми = цена цели − комиссия − цена лота − заточка. Малый выбор сделок помечен «мало сделок». Это оценка по прошлым продажам, не гарантия; проверь лот в игре.`:isItems?`Ликвидные предметы (не артефакты): каждый активный лот от ${rub(MIN_ITEM_OFFER_PRICE)} целиком, прошедший порог ликвидности (${cash(c.Sales)} сделок за 24ч, активность ${c.Hours} ч, свежесть ${c.FreshHours} ч). «Рыночная медиана» — медиана продаж той же позиции и размера пачки за штуку; ниже показаны «дешевле/дороже на X%», итоговая цена продажи лота и сумма после комиссии ${cash(c.Fee)}%, чистая прибыль и ROI. «Выше цены» — сколько сделок за 24ч прошло по цене выше цены этого лота. Артефакты и их заточка +N сюда не входят. Устаревшие снимки помечены. Это оценка по прошлым продажам, не гарантия; проверь лот в игре.`:(notes[view]||'');
 }
 const tableIdentity=r=>{const rest=variantDetail(r);const sub=r.Variant?(rest||''):r.ID;const q=qualityBadge(r);return `<div class="tname">${thumb(r)}<div><b>${esc(r.Name)}${q?' '+q:''}</b><small>${packLabel(r)}${sub?' · '+esc(sub):''}</small></div></div>`};
 function renderSecondary(){
@@ -560,7 +579,7 @@ function renderSecondary(){
    empty=itemOfferError?('Не удалось загрузить предложения предметов: '+itemOfferError):'Загружаем предложения предметов…';
    if(itemOfferError)after='<div class="offerFoot"><button class="subtle" data-act="itemsRefresh">Повторить</button></div>';
   }else{
-   if(!itemOfferLoading&&!itemOfferError&&itemOfferRows.length&&S.Now-itemOfferLoadedAt>60)loadItemOffers(true);
+   if(!itemOfferLoading&&!itemOfferError&&!refreshing&&itemOfferRows.length&&S.Now-itemOfferLoadedAt>60)loadItemOffers(true,true);
    const fee=Number(S.Config.Fee)||0,extra=Number(S.Config.Extra)||0,analyzed=itemOfferRows.length;
    const itemCount=new Set(itemOfferRows.map(o=>o.id)).size,catalogTotal=Number(itemOfferMeta?.catalog_items)||0,staleCount=itemOfferRows.filter(o=>o.stale).length;
    const list=[];
@@ -576,12 +595,13 @@ function renderSecondary(){
    }
    list.sort((a,b)=>itemOfferCompare(a,b,pageSort));
    const total=list.length,shown=list.slice(0,itemOfferShown);
-   head=['Предмет','Лот','Своя точка','Продажи','Лоты','Проверка'];
+   head=['Предмет','Лот','Рыночная медиана','Продажи','Лоты','Проверка'];
    body=shown.map(({o,s})=>itemOfferRowHtml(o,s)).join('');
    if(!total)empty=itemScope==='fresh'?'Нет свежих предложений по фильтру: снимки обновляются. Переключи «Показ» на «Выгодные» или «Все лоты».':'Нет выгодных предметов по фильтру. Переключи «Показ» на «Все лоты» или измени категорию/поиск.';
-   const stats=`Проанализировано ${cash(analyzed)} лотов · предметов ${cash(itemCount)}${catalogTotal?` (в каталоге ${cash(catalogTotal)})`:''} · свежих ${cash(analyzed-staleCount)}${staleCount?` · устаревших ${cash(staleCount)}`:''} · показано ${cash(shown.length)} из ${cash(total)}`;
+   const freshInfo=`обновлено ${compactTime(itemOfferLoadedAt)} · авто ${AUTO_OFFER_MS/1000} с${itemOfferDiffReady?(itemOfferNew>0?` · <span class="badge up">+${itemOfferNew} новых</span>`:' · новых нет'):''}`;
+   const stats=`Проанализировано ${cash(analyzed)} лотов · предметов ${cash(itemCount)}${catalogTotal?` (в каталоге ${cash(catalogTotal)})`:''} · свежих ${cash(analyzed-staleCount)}${staleCount?` · устаревших ${cash(staleCount)}`:''} · показано ${cash(shown.length)} из ${cash(total)} · ${freshInfo}`;
    const staleNote=staleCount&&itemScope!=='fresh'?`<p class="caution">В расчёт входят устаревшие снимки (${cash(staleCount)} лотов): цены могли измениться, строки помечены «устарел». Выбери «Показ → Только свежие» для проверенных цен.</p>`:'';
-   after=`${staleNote}<div class="offerFoot"><span>${stats}</span>${total>shown.length?`<button class="subtle" data-act="itemOfferMore">Показать ещё ${cash(Math.min(OFFER_PAGE,total-shown.length))}</button>`:''}</div>`;
+   after=`${staleNote}<div class="offerFoot"><span>${stats}</span><span class="offerActions"><button class="subtle" data-act="refreshData">Проверить новые</button>${total>shown.length?`<button class="subtle" data-act="itemOfferMore">Показать ещё ${cash(Math.min(OFFER_PAGE,total-shown.length))}</button>`:''}</span></div>`;
   }
  }else if(view==='flip'&&pageFilter==='offers'){
   if(!offerRows){
@@ -590,7 +610,7 @@ function renderSecondary(){
    empty=offerError?('Не удалось загрузить предложения: '+offerError):'Загружаем все предложения артефактов…';
    if(offerError)after='<div class="offerFoot"><button class="subtle" data-act="offersRefresh">Повторить</button></div>';
   }else{
-   if(!offerLoading&&!offerError&&offerRows.length&&S.Now-offerLoadedAt>60)loadArtifactOffers(true);
+   if(!offerLoading&&!offerError&&!refreshing&&offerRows.length&&S.Now-offerLoadedAt>60)loadArtifactOffers(true,true);
    const fee=Number(S.Config.Fee)||0,extra=Number(S.Config.Extra)||0,analyzed=offerRows.length;
    const artifactCount=new Set(offerRows.map(o=>o.id)).size,catalogTotal=Number(offerMeta?.catalog_artifacts)||0,staleCount=offerRows.filter(o=>o.stale).length;
    const items=[];
@@ -613,9 +633,10 @@ function renderSecondary(){
    head=['Предмет','Лот','Своя точка','Цель','Чистыми','Продажи цели','Лоты цели','Проверка'];
    body=shown.map(({o,target,nat})=>offerRowHtml(o,target,nat)).join('');
    if(!total)empty=offerScope==='all'?'Нет активных лотов с ценой цели по этому фильтру.':offerScope==='fresh'?'Нет свежих лотов по этому фильтру: снимки ещё обновляются. Переключи «Показ» на «Все выгодные» или «Все лоты».':offerScope==='discount'?'Нет лотов от 100 000 ₽ дешевле своей медианы после комиссии по этому фильтру.':'Нет выгодных лотов по фильтру. Переключи «Показ» на «Все выгодные» / «Все лоты» или измени цель/поиск.';
-   const stats=`Проанализировано ${cash(analyzed)} лотов · артов с лотами ${cash(artifactCount)}${catalogTotal?` из ${cash(catalogTotal)}`:''} · свежих ${cash(analyzed-staleCount)}${staleCount?` · устаревших ${cash(staleCount)}`:''} · показано ${cash(shown.length)} из ${cash(total)}`;
+   const freshInfo=`обновлено ${compactTime(offerLoadedAt)} · авто ${AUTO_OFFER_MS/1000} с${offerDiffReady?(offerNew>0?` · <span class="badge up">+${offerNew} новых</span>`:' · новых нет'):''}`;
+   const stats=`Проанализировано ${cash(analyzed)} лотов · артов с лотами ${cash(artifactCount)}${catalogTotal?` из ${cash(catalogTotal)}`:''} · свежих ${cash(analyzed-staleCount)}${staleCount?` · устаревших ${cash(staleCount)}`:''} · показано ${cash(shown.length)} из ${cash(total)} · ${freshInfo}`;
    const staleNote=staleCount&&offerScope!=='fresh'?`<p class="caution">В расчёт входят устаревшие снимки (${cash(staleCount)} лотов): цены могли измениться, строки помечены «устарел». Выбери «Показ → Только свежие» для проверенных цен.</p>`:'';
-   after=`${staleNote}<div class="offerFoot"><span>${stats}</span>${total>shown.length?`<button class="subtle" data-act="offerMore">Показать ещё ${cash(Math.min(OFFER_PAGE,total-shown.length))}</button>`:''}</div>`;
+   after=`${staleNote}<div class="offerFoot"><span>${stats}</span><span class="offerActions"><button class="subtle" data-act="refreshData">Проверить новые</button>${total>shown.length?`<button class="subtle" data-act="offerMore">Показать ещё ${cash(Math.min(OFFER_PAGE,total-shown.length))}</button>`:''}</span></div>`;
   }
  }else if(view==='flip'&&pageFilter==='period'){
   ({rows,head,body,empty}=periodTable(match));
@@ -987,7 +1008,7 @@ async function sync(force=false){
  try{
   const fresh=await ask('state');if(id!==pollID)return;
   const old=S;S=fresh;
-  if(old&&(old.Config.Region!==fresh.Config.Region||old.Rate.Requests>fresh.Rate.Requests)){focusSent='';renderedVersion='';if(old.Config.Region!==fresh.Config.Region){offerRows=null;offerMeta=null;offerLoadedAt=0;offerError='';itemOfferRows=null;itemOfferMeta=null;itemOfferLoadedAt=0;itemOfferError=''}}
+  if(old&&(old.Config.Region!==fresh.Config.Region||old.Rate.Requests>fresh.Rate.Requests)){focusSent='';renderedVersion='';if(old.Config.Region!==fresh.Config.Region){offerRows=null;offerMeta=null;offerLoadedAt=0;offerError='';itemOfferRows=null;itemOfferMeta=null;itemOfferLoadedAt=0;itemOfferError='';offerNew=0;offerDiffReady=false;itemOfferNew=0;itemOfferDiffReady=false}}
   renderHeader();
   if(modal==='status')$('#modal .modalBody').innerHTML=statusBody();
   if(modal==='hours'&&(!active()||!D||active().Key!==D.Row.Key||active().Checked!==D.Row.Checked||active().LotChecked!==D.Row.LotChecked)){
@@ -1005,4 +1026,14 @@ async function sync(force=false){
 }
 syncSegments();sync(true);
 setInterval(()=>{if(!document.hidden&&!exit)sync()},4000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!exit)sync(true)});
+setInterval(()=>{
+ if(document.hidden||exit||!S)return;
+ if(view==='flip'&&pageFilter==='offers'&&offerRows&&!refreshing&&!offerLoading&&!offerError&&!$('#dialog')?.open)loadArtifactOffers(true,true);
+ else if(view==='flip'&&pageFilter==='items'&&itemOfferRows&&!refreshing&&!itemOfferLoading&&!itemOfferError&&!$('#dialog')?.open)loadItemOffers(true,true);
+},AUTO_OFFER_MS);
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden||exit)return;
+ sync(true);
+ if(view==='flip'&&pageFilter==='offers'&&offerRows&&S&&S.Now-offerLoadedAt>=AUTO_OFFER_MS/1000&&!refreshing&&!offerLoading&&!offerError)loadArtifactOffers(true,true);
+ else if(view==='flip'&&pageFilter==='items'&&itemOfferRows&&S&&S.Now-itemOfferLoadedAt>=AUTO_OFFER_MS/1000&&!refreshing&&!itemOfferLoading&&!itemOfferError)loadItemOffers(true,true);
+});
