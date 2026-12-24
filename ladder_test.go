@@ -118,17 +118,17 @@ func TestBuildArtifactOffersAnalyzesEveryLot(t *testing.T) {
 	if first.NativeAbove24 != 3 || first.NativeAbove7 != 3 {
 		t.Fatalf("sales at or above this lot price = %d/%d, want 3/3", first.NativeAbove24, first.NativeAbove7)
 	}
-	if first.Native == nil || first.Native.Median != 100000 || first.Native.Basis != "24ч" || first.Native.Sales24 != 3 {
+	if first.Native == nil || first.Native.Median != 100000 || first.Native.Basis != "24ч" || first.Native.Source != "набор" || first.Native.SourceSales != 1 || first.Native.Sales24 != 3 {
 		t.Fatalf("unexpected native target: %+v", first.Native)
 	}
-	if first.Up10 == nil || first.Up10.Median != 250000 || first.Up10.Sales24 != 2 {
+	if first.Up10 == nil || first.Up10.Median != 250000 || first.Up10.Sales24 != 2 || first.Up10.Source != "набор" {
 		t.Fatalf("unexpected +10 target: %+v", first.Up10)
 	}
-	if first.Up15 == nil || first.Up15.Median != 300000 || first.Up15.Basis != "24ч" || first.Up15.Sales7 != 2 {
+	if first.Up15 == nil || first.Up15.Median != 250000 || first.Up15.Basis != "24ч" || first.Up15.Sales7 != 2 || !first.Up15.Capped || first.Up15.Source != "выкуп" || first.Up15.Pooled != 0 {
 		t.Fatalf("unexpected +15 target: %+v", first.Up15)
 	}
 	pack := byPrice[200000]
-	if pack.Amount != 2 || pack.Unit != 100000 || pack.Up15 == nil || pack.Up15.Median != 300000 {
+	if pack.Amount != 2 || pack.Unit != 100000 || pack.Up15 == nil || pack.Up15.Median != 250000 || !pack.Up15.Capped {
 		t.Fatalf("second +0 lot must be analyzed separately: %+v", pack)
 	}
 	mid := byPrice[150000]
@@ -143,7 +143,7 @@ func TestBuildArtifactOffersAnalyzesEveryLot(t *testing.T) {
 		t.Fatalf("+15 sales above lot = %d/%d, want 1/2", top.NativeAbove24, top.NativeAbove7)
 	}
 	week := byPrice[50000]
-	if week.QualityRank != 3 || week.Native != nil || week.Up15 == nil || week.Up15.Basis != "7д" || week.Up15.Median != 410000 || week.Up15.Sales24 != 0 {
+	if week.QualityRank != 3 || week.Native != nil || week.Up15 == nil || week.Up15.Basis != "7д" || week.Up15.Median != 400000 || week.Up15.Sales24 != 0 || week.Up15.Source != "набор" {
 		t.Fatalf("7-day fallback target is wrong: %+v", week)
 	}
 	stale := s
@@ -184,5 +184,30 @@ func TestArtifactOfferWithoutSalesStillListed(t *testing.T) {
 	}
 	if offers[0].Native != nil || offers[0].Up10 != nil || offers[0].Up15 != nil || offers[0].Price != 150000 {
 		t.Fatalf("unexpected offer without targets: %+v", offers[0])
+	}
+}
+
+func TestBuildOfferTargetRollAwareAndConservative(t *testing.T) {
+	level := LadderLevel{Sales24: 5, Median24: 300, Sales7: 5, Median7: 280, Offers: 2,
+		prices24: []float64{100, 200, 300, 400, 500}}
+	pooled := buildOfferTarget(level, nil, 150, false)
+	if pooled == nil || pooled.Median != 220 || pooled.Pooled != 300 || pooled.Source != "рынок" || pooled.SourceSales != 5 || pooled.Capped {
+		t.Fatalf("unexpected conservative pooled target: %+v", pooled)
+	}
+	roll := buildOfferTarget(level, &rollPriceSample{prices24: []float64{150, 170}, prices7: []float64{150, 170}}, 120, true)
+	if roll == nil || roll.Median != 160 || roll.Basis != "24ч" || roll.Source != "набор" || roll.SourceSales != 2 || roll.Capped {
+		t.Fatalf("unexpected roll target: %+v", roll)
+	}
+	level.Ask = 100
+	rollAboveAsk := buildOfferTarget(level, &rollPriceSample{prices24: []float64{180}}, 120, false)
+	if rollAboveAsk == nil || rollAboveAsk.Median != 100 || rollAboveAsk.Source != "выкуп" || !rollAboveAsk.Capped {
+		t.Fatalf("ask cap must bound target: %+v", rollAboveAsk)
+	}
+	nativeCheapest := buildOfferTarget(level, &rollPriceSample{prices24: []float64{180}}, 100, true)
+	if nativeCheapest == nil || nativeCheapest.Median != 180 || nativeCheapest.Capped {
+		t.Fatalf("own cheapest ask must not cap native roll price: %+v", nativeCheapest)
+	}
+	if got := artifactVariantAtUpgrade("Кач. 2 · +0 · Набор a", 15); got != "Кач. 2 · +15 · Набор a" {
+		t.Fatalf("variant upgrade rewrite = %q", got)
 	}
 }
