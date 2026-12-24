@@ -2,7 +2,7 @@ package main
 
 import "testing"
 
-func TestBuildItemOffersForLiquidLots(t *testing.T) {
+func TestBuildItemOffersForAllActiveLots(t *testing.T) {
 	now := int64(1800000000)
 	cfg := defaults()
 	item := Item{ID: "w1", Name: "Тестовый предмет", Cat: "weapon"}
@@ -28,8 +28,8 @@ func TestBuildItemOffersForLiquidLots(t *testing.T) {
 		},
 	}
 	offers := buildItemOffersForItem(item, s, cfg, now)
-	if len(offers) != 2 {
-		t.Fatalf("offers = %d, want 2 (%+v)", len(offers), offers)
+	if len(offers) != 4 {
+		t.Fatalf("offers = %d, want 4 (%+v)", len(offers), offers)
 	}
 	byPrice := map[int64]ItemOffer{}
 	for _, o := range offers {
@@ -50,10 +50,19 @@ func TestBuildItemOffersForLiquidLots(t *testing.T) {
 	if dear.Above24 != 0 || dear.Above7 != 0 {
 		t.Fatalf("sales above expensive lot = %d/%d, want 0/0", dear.Above24, dear.Above7)
 	}
+	cheapLot := byPrice[40000]
+	if cheapLot.Target.Offers != 3 || cheapLot.Target.Ask != 40000 || cheapLot.Above24 != 20 || cheapLot.Above7 != 20 {
+		t.Fatalf("cheap lot must be included with market data: %+v", cheapLot)
+	}
+	quietLot := byPrice[1000000]
+	if quietLot.Amount != 10 || quietLot.Unit != 100000 || quietLot.Target.Median != 100000 || quietLot.Target.Basis != "24ч" ||
+		quietLot.Target.Sales24 != 5 || quietLot.Target.Offers != 1 || quietLot.Target.Ask != 100000 || quietLot.Above24 != 5 {
+		t.Fatalf("quiet pack lot must be analyzed too: %+v", quietLot)
+	}
 	stale := s
 	stale.LotChecked = now - 20*60 - 1
 	got := buildItemOffersForItem(item, stale, cfg, now)
-	if len(got) != 2 || !got[0].Stale || got[0].Checked != stale.LotChecked {
+	if len(got) != 4 || !got[0].Stale || got[0].Checked != stale.LotChecked {
 		t.Fatalf("stale snapshot must stay analyzable with flag: %+v", got)
 	}
 	artifactItem := Item{ID: "a1", Name: "Артефакт", Cat: "artefact"}
@@ -66,8 +75,8 @@ func TestBuildItemOffersForLiquidLots(t *testing.T) {
 		"other-weapon": {ID: "other-weapon", Name: "Другой", Cat: "weapon"},
 		"unknown":      {ID: "unknown", Name: "Нет данных", Cat: "weapon"},
 	}, []Snapshot{s, {ID: "artifact", LotChecked: now, Lots: s.Lots, Sales: s.Sales}, {ID: "unknown", LotChecked: now}}, cfg, now)
-	if len(all) != 2 {
-		t.Fatalf("wrapper offers = %d, want 2", len(all))
+	if len(all) != 4 {
+		t.Fatalf("wrapper offers = %d, want 4", len(all))
 	}
 }
 
@@ -86,5 +95,34 @@ func TestItemOfferQualityForModules(t *testing.T) {
 	offers := buildItemOffersForItem(item, s, cfg, now)
 	if len(offers) != 1 || offers[0].Quality != "Особый" || offers[0].QualityRank != 2 {
 		t.Fatalf("module quality = %+v", offers)
+	}
+}
+
+func TestItemOfferWithoutSalesIsStillListed(t *testing.T) {
+	now := int64(1800000000)
+	item := Item{ID: "new1", Name: "Новый предмет", Cat: "misc"}
+	s := Snapshot{ID: item.ID, LotChecked: now - 30, Lots: []Lot{
+		{Start: now - 20, End: now + 1000, Amount: 3, Price: 9000, Variant: ""},
+	}}
+	offers := buildItemOffersForItem(item, s, defaults(), now)
+	if len(offers) != 1 {
+		t.Fatalf("offers = %d, want 1 even without sales history", len(offers))
+	}
+	o := offers[0]
+	if o.Amount != 3 || o.Price != 9000 || o.Unit != 3000 || o.Target.Median != 0 || o.Target.Offers != 1 || o.Target.Ask != 3000 || o.Stale {
+		t.Fatalf("unexpected no-history offer: %+v", o)
+	}
+}
+
+func TestItemOfferIgnoresTinySampleOutlier(t *testing.T) {
+	now := int64(1800000000)
+	item := Item{ID: "jlll", Name: "Алые минералы", Cat: "misc"}
+	s := Snapshot{ID: item.ID, LotChecked: now - 30,
+		Sales: []Sale{{Time: now - 3*day, Amount: 14, Price: 19005000}},
+		Lots:  []Lot{{Start: now - 20, End: now + 1000, Amount: 14, Price: 21000}},
+	}
+	offers := buildItemOffersForItem(item, s, defaults(), now)
+	if len(offers) != 1 || offers[0].Target.Median != 0 || offers[0].Target.Sales7 != 1 {
+		t.Fatalf("single-sale outlier must not become a price target: %+v", offers)
 	}
 }
