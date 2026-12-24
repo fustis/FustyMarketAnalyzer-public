@@ -168,6 +168,13 @@ type SaleLevel struct {
 	Total         int64
 	Count, Recent int
 }
+type DailyPrice struct {
+	Day                    int64
+	Sales                  int
+	Volume                 int64
+	Mean, Median, Min, Max float64
+}
+
 type Detail struct {
 	Hourly                            [24]PeriodSales
 	DayLevels                         []SaleLevel
@@ -177,6 +184,10 @@ type Detail struct {
 	Points                            []Point
 	Offers                            []Lot
 	Sales                             []Sale
+	Daily                             []DailyPrice
+	WeekAgoMedian                     float64
+	WeekAgoSales                      int
+	WeekChangePct                     float64
 	HistoryIssue, LotsIssue           string
 	HistoryFrom, TotalHistory, Stored int64
 }
