@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"sort"
@@ -384,10 +385,17 @@ func makeEvents(old, s Snapshot, rows []Row, sales []Sale, lots []Lot) []Event {
 func (a *App) work(t task) {
 	old, err := a.db.one(t.cfg.Region, t.item.ID)
 	if err != nil {
+		now := timestamp()
+		fmt.Fprintf(os.Stderr, "snapshot %s: %v\n", t.item.ID, err)
 		a.mu.Lock()
 		t.slot.busy = false
 		a.warning = "Не удалось прочитать локальную базу"
-		a.setPaused(true)
+		a.lastError = now
+		// One unreadable item must not cancel the whole batch. Keep its rows
+		// hidden and retry it after a short pause instead of pausing the app.
+		s := Snapshot{ID: t.item.ID, Failure: "Не удалось прочитать локальную базу", Checked: now, Next: now + 120}
+		a.status[t.item.ID] = metaFor(s, t.item, a.cfg, now)
+		a.changes++
 		a.mu.Unlock()
 		return
 	}
