@@ -215,6 +215,16 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		}
 		cfg := a.cfg
 		a.mu.RUnlock()
+		catalog := make([]ItemRef, 0, len(items))
+		for _, item := range items {
+			catalog = append(catalog, ItemRef{ID: item.ID, Name: item.Name, Cat: item.Cat})
+		}
+		sort.Slice(catalog, func(i, j int) bool {
+			if catalog[i].Name != catalog[j].Name {
+				return catalog[i].Name < catalog[j].Name
+			}
+			return catalog[i].ID < catalog[j].ID
+		})
 		cfgKey, _ := json.Marshal(cfg)
 		entry, err := a.itemOfferCache.get(string(cfgKey), offersCacheTTL, func() ([]byte, error) {
 			now := timestamp()
@@ -230,7 +240,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 				return nil, fmt.Errorf("не удалось прочитать снимки предметов")
 			}
 			sortItemOffers(offers)
-			return json.Marshal(map[string]any{"region": cfg.Region, "now": now, "fee": cfg.Fee, "extra": cfg.Extra, "catalog_items": len(items), "offers": offers})
+			return json.Marshal(map[string]any{"region": cfg.Region, "now": now, "fee": cfg.Fee, "extra": cfg.Extra, "catalog_items": len(items), "catalog": catalog, "offers": offers})
 		})
 		if err != nil {
 			problem(w, 500, err.Error())
