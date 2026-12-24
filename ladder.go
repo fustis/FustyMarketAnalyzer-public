@@ -148,6 +148,11 @@ type OfferTarget struct {
 	Ask     float64 `json:"ask"`
 }
 
+type ArtifactRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // ArtifactOffer is one active artifact lot, not a collapsed minimum ask.
 // Up10/Up15 are resale targets after upgrading this lot to that level.
 type ArtifactOffer struct {
@@ -238,9 +243,6 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 			if l, ok := by[[2]int{rank, 15}]; ok {
 				up15 = offerTarget(l)
 			}
-		}
-		if native == nil && up10 == nil && up15 == nil {
-			continue
 		}
 		out = append(out, ArtifactOffer{
 			Key:           fmt.Sprintf("%s|%s|%d|%d|%d|%d|%d", item.ID, lot.Variant, lot.Start, lot.End, lot.Amount, lot.Price, i),
