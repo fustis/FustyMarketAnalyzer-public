@@ -595,25 +595,41 @@ function ladderHtml(d){
  if(!ranks.includes(rank))rank=ranks[0];
  if(qSel)qSel.innerHTML=ranks.map(r=>{const l=(d.levels||[]).find(x=>x.quality_rank===r);return `<option value="${r}" ${r===rank?'selected':''}>${esc(l?.quality||('Кач. '+r))}</option>`}).join('');
  const target=Math.max(0,Math.min(15,Number(tSel?.value??10)));
+ const cost=Math.max(0,Number($('#ladderCost')?.value)||0);
  const levels=(d.levels||[]).filter(l=>l.quality_rank===rank).sort((a,b)=>a.upgrade-b.upgrade);
  const byUp=new Map(levels.map(l=>[l.upgrade,l]));
  const p0=ladderPrice(byUp.get(0)),pt=ladderPrice(byUp.get(target));
  const base=p0?.price||0,targetPrice=pt?.price||0;
  const growth=base>0&&pt?((targetPrice-base)/base*100):NaN;
  const summary=p0&&pt?`Цена +0 → +${target}: <b>${rub(base)}</b> → <b>${rub(targetPrice)}</b> · <b class="${tone(targetPrice-base)}">${targetPrice>=base?'+':''}${rub(targetPrice-base)} (${pct(growth)})</b>`:`Недостаточно данных для +0 → +${target}: нет медианы продаж на одной из точек.`;
+ let netLine='';
+ if(p0&&pt&&cost>0){
+  const net=targetPrice-base-cost,invest=base+cost,netRoi=invest>0?(net/invest*100):NaN;
+  netLine=`<p class="ladderNet">Чистая прибыль с заточкой ${rub(cost)}: <b class="${tone(net)}">${net>=0?'+':''}${rub(net)} (${pct(netRoi)})</b></p>`;
+ }
+ let best=null;
+ for(const l of levels){
+  if(l.upgrade<=0)continue;
+  const p=ladderPrice(l);
+  if(!p||base<=0)continue;
+  const per=(p.price-base)/l.upgrade;
+  if(!best||per>best.per)best={upgrade:l.upgrade,per,total:p.price-base,pct:(p.price-base)/base*100};
+ }
+ const bestLine=best&&best.per>0?`<p class="ladderBest">Лучший прирост за точку: <b>+${best.upgrade}</b> — <b>${best.per>=0?'+':''}${rub(best.per)}/точка</b> (всего ${best.total>=0?'+':''}${rub(best.total)}, ${pct(best.pct)})</p>`:'';
  let prev=0;
  const rows=levels.map(l=>{
   const p=ladderPrice(l),price=p?.price||0;
-  let delta='—',step='—';
+  let delta='—',step='—',perPoint='—';
   if(p&&base>0){const dv=price-base;delta=`<span class="${tone(dv)}">${dv>0?'+':''}${rub(dv)} (${pct(dv/base*100)})</span>`;}
   if(p&&prev>0){const sv=price-prev;step=`<span class="${tone(sv)}">${sv>0?'+':''}${rub(sv)} (${pct(sv/prev*100)})</span>`;}
+  if(p&&base>0&&l.upgrade>0){const pv=(price-base)/l.upgrade;perPoint=`<span class="${tone(pv)}">${pv>=0?'+':''}${rub(pv)}</span>`;}
   if(p)prev=price;
   const ask=l.ask>0?`${rub(l.ask)}${l.offers?` <small>· ${l.offers} лот.</small>`:''}`:'—';
-  return `<tr class="${l.upgrade===target?'chosen':''}"><td><span class="upgradeLevel ${l.upgrade>=10?'high':''}">+${l.upgrade}</span></td><td>${p?`${rub(price)} <small>· ${p.span}</small>`:'—'}</td><td>${cash(l.sales_24||0)} / ${cash(l.sales_7||0)}</td><td>${ask}</td><td>${delta}</td><td>${step}</td></tr>`;
+  return `<tr class="${l.upgrade===target?'chosen':''}"><td><span class="upgradeLevel ${l.upgrade>=10?'high':''}">+${l.upgrade}</span></td><td>${p?`${rub(price)} <small>· ${p.span}</small>`:'—'}</td><td>${cash(l.sales_24||0)} / ${cash(l.sales_7||0)}</td><td>${ask}</td><td>${delta}</td><td>${perPoint}</td><td>${step}</td></tr>`;
  }).join('');
- return `<p class="ladderSummary">${summary}</p>
-  <p class="note">Цена — медиана продаж за 24 ч (если сделок нет — за 7 дней) по всем наборам свойств одной редкости и точки. «Выкуп» — самый дешёвый активный лот. +0 означает отсутствие заточки. Данные обновляются вместе с аукционом; проверяй лот в игре.</p>
-  <div class="scrollTable" style="max-height:330px"><table class="ladderTable"><thead><tr><th>Точка</th><th>Медиана</th><th>Сделки 24ч / 7д</th><th>Выкуп</th><th>Δ от +0</th><th>Шаг к пред.</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+ return `<p class="ladderSummary">${summary}</p>${netLine}${bestLine}
+  <p class="note">Цена — медиана продаж за 24 ч (если сделок нет — за 7 дней) по всем наборам свойств одной редкости и точки. «Выкуп» — самый дешёвый активный лот. Затраты на заточку до цели вводятся вручную; чистая прибыль = цена цели − цена +0 − затраты. +0 означает отсутствие заточки. Данные обновляются вместе с аукционом; проверяй лот в игре.</p>
+  <div class="scrollTable" style="max-height:330px"><table class="ladderTable"><thead><tr><th>Точка</th><th>Медиана</th><th>Сделки 24ч / 7д</th><th>Выкуп</th><th>Δ от +0</th><th>За точку</th><th>Шаг к пред.</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 async function openLadder(){
  let ids=[];
@@ -629,14 +645,16 @@ async function openLadder(){
   <label class="field">Артефакт<select id="ladderItem">${ids.map(r=>`<option value="${esc(r.ID)}" ${r.ID===initial?'selected':''}>${esc(r.Name)}</option>`).join('')}</select></label>
   <label class="field">Редкость<select id="ladderQuality"></select></label>
   <label class="field">Цель<select id="ladderTarget">${Array.from({length:16},(_,i)=>`<option value="${i}" ${i===10?'selected':''}>+${i}</option>`).join('')}</select></label>
+  <label class="field">Затраты на заточку до цели, ₽<input type="number" id="ladderCost" min="0" step="1000" inputmode="numeric" value="${esc(localStorage.getItem('fma.ladderCost')||'0')}"></label>
  </div><div id="ladderBody"><div class="blank">Загрузка…</div></div>`,'ladder');
- const itemSel=$('#ladderItem'),qSel=$('#ladderQuality'),tSel=$('#ladderTarget');
+ const itemSel=$('#ladderItem'),qSel=$('#ladderQuality'),tSel=$('#ladderTarget'),costSel=$('#ladderCost');
  let data=null;
  const render=()=>{if(data)$('#ladderBody').innerHTML=ladderHtml(data);};
  const load=async()=>{try{data=await ask('artifact-ladder?item='+encodeURIComponent(itemSel.value));qSel.innerHTML='';render();}catch(e){$('#ladderBody').innerHTML=`<div class="blank">${esc(e.message||'Ошибка загрузки')}</div>`;}};
  itemSel.onchange=load;
  qSel.onchange=render;
  tSel.onchange=render;
+ costSel.oninput=()=>{localStorage.setItem('fma.ladderCost',costSel.value||'0');render();};
  await load();
 }
 async function action(act){
