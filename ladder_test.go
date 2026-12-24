@@ -28,9 +28,9 @@ func TestBuildArtifactLadderPoolsRollsAndQuality(t *testing.T) {
 		Sales: []Sale{
 			{Time: now - 60, Amount: 1, Price: 100000, Variant: "Кач. 2 · +0 · Набор roll-a"},
 			{Time: now - 120, Amount: 1, Price: 120000, Variant: "Кач. 2 · +0 · Набор roll-b"},
-			{Time: now - 3 * hour, Amount: 1, Price: 150000, Variant: "Кач. 2 · +0 · Набор roll-a"},
-			{Time: now - 2 * day, Amount: 1, Price: 130000, Variant: "Кач. 2 · +0 · Набор roll-c"},
-			{Time: now - 8 * day, Amount: 1, Price: 90000, Variant: "Кач. 2 · +0 · Набор roll-old"},
+			{Time: now - 3*hour, Amount: 1, Price: 150000, Variant: "Кач. 2 · +0 · Набор roll-a"},
+			{Time: now - 2*day, Amount: 1, Price: 130000, Variant: "Кач. 2 · +0 · Набор roll-c"},
+			{Time: now - 8*day, Amount: 1, Price: 90000, Variant: "Кач. 2 · +0 · Набор roll-old"},
 			{Time: now - 30, Amount: 1, Price: 300000, Variant: "Кач. 2 · +10 · Набор roll-a"},
 			{Time: now - 90, Amount: 1, Price: 260000, Variant: "Кач. 2 · +10 · Набор roll-z"},
 			{Time: now - 40, Amount: 1, Price: 500000, Variant: "Кач. 5 · +15 · Набор roll-x"},
@@ -67,5 +67,95 @@ func TestBuildArtifactLadderPoolsRollsAndQuality(t *testing.T) {
 	legendary := find(5, 15)
 	if legendary.Quality != "Легендарный" || legendary.Sales24 != 1 || legendary.Median24 != 500000 {
 		t.Fatalf("unexpected +15 level: %+v", legendary)
+	}
+}
+
+func TestBuildArtifactOffersAnalyzesEveryLot(t *testing.T) {
+	now := int64(1800000000)
+	item := Item{ID: "kqr0", Name: "Гелий", Cat: "artefact"}
+	s := Snapshot{
+		ID:         item.ID,
+		LotChecked: now - 60,
+		Sales: []Sale{
+			{Time: now - 60, Amount: 1, Price: 100000, Variant: "Кач. 2 · +0 · Набор a"},
+			{Time: now - 120, Amount: 1, Price: 100000, Variant: "Кач. 2 · +0 · Набор b"},
+			{Time: now - 180, Amount: 1, Price: 100000, Variant: "Кач. 2 · +0 · Набор c"},
+			{Time: now - 30, Amount: 1, Price: 250000, Variant: "Кач. 2 · +10 · Набор a"},
+			{Time: now - 40, Amount: 1, Price: 250000, Variant: "Кач. 2 · +10 · Набор b"},
+			{Time: now - 50, Amount: 1, Price: 300000, Variant: "Кач. 2 · +15 · Набор a"},
+			{Time: now - 3*day, Amount: 1, Price: 280000, Variant: "Кач. 2 · +15 · Набор b"},
+			{Time: now - 3*day, Amount: 1, Price: 400000, Variant: "Кач. 3 · +15 · Набор a"},
+			{Time: now - 4*day, Amount: 1, Price: 420000, Variant: "Кач. 3 · +15 · Набор b"},
+		},
+		Lots: []Lot{
+			{Start: now - 100, End: now + 1000, Amount: 1, Price: 90000, Variant: "Кач. 2 · +0 · Набор a"},
+			{Start: now - 90, End: now + 2000, Amount: 2, Price: 200000, Variant: "Кач. 2 · +0 · Набор b"},
+			{Start: now - 80, End: now + 3000, Amount: 1, Price: 150000, Variant: "Кач. 2 · +5 · Набор c"},
+			{Start: now - 70, End: now + 4000, Amount: 1, Price: 250000, Variant: "Кач. 2 · +15 · Набор a"},
+			{Start: now - 60, End: now + 5000, Amount: 1, Price: 50000, Variant: "Кач. 3 · +0 · Набор a"},
+			{Start: now - 50, End: now - 1, Amount: 1, Price: 1000, Variant: "Кач. 2 · +0 · Набор old"},
+			{Start: now - 40, End: now + 1000, Amount: 1, Price: 1000, Variant: "?"},
+			{Start: now - 30, End: now + 1000, Amount: 1, Price: 1000, Variant: "Кач. 2"},
+		},
+	}
+	offers := buildArtifactOffersForItem(item, s, now)
+	if len(offers) != 5 {
+		t.Fatalf("offers = %d, want 5 (every active analyzable lot)", len(offers))
+	}
+	seen := map[string]bool{}
+	byPrice := map[int64]ArtifactOffer{}
+	for _, o := range offers {
+		if seen[o.Key] {
+			t.Fatalf("duplicate offer key %q", o.Key)
+		}
+		seen[o.Key] = true
+		byPrice[o.Price] = o
+	}
+	first := byPrice[90000]
+	if first.Quality != "Особый" || first.QualityRank != 2 || first.Upgrade != 0 || first.Amount != 1 || first.Unit != 90000 || first.Checked != s.LotChecked {
+		t.Fatalf("unexpected first offer: %+v", first)
+	}
+	if first.Native == nil || first.Native.Median != 100000 || first.Native.Basis != "24ч" || first.Native.Sales24 != 3 {
+		t.Fatalf("unexpected native target: %+v", first.Native)
+	}
+	if first.Up10 == nil || first.Up10.Median != 250000 || first.Up10.Sales24 != 2 {
+		t.Fatalf("unexpected +10 target: %+v", first.Up10)
+	}
+	if first.Up15 == nil || first.Up15.Median != 300000 || first.Up15.Basis != "24ч" || first.Up15.Sales7 != 2 {
+		t.Fatalf("unexpected +15 target: %+v", first.Up15)
+	}
+	pack := byPrice[200000]
+	if pack.Amount != 2 || pack.Unit != 100000 || pack.Up15 == nil || pack.Up15.Median != 300000 {
+		t.Fatalf("second +0 lot must be analyzed separately: %+v", pack)
+	}
+	mid := byPrice[150000]
+	if mid.Upgrade != 5 || mid.Native != nil || mid.Up10 == nil || mid.Up15 == nil {
+		t.Fatalf("+5 lot targets are wrong: %+v", mid)
+	}
+	top := byPrice[250000]
+	if top.Upgrade != 15 || top.Native == nil || top.Up10 != nil || top.Up15 != nil {
+		t.Fatalf("+15 lot must use only its native target: %+v", top)
+	}
+	week := byPrice[50000]
+	if week.QualityRank != 3 || week.Native != nil || week.Up15 == nil || week.Up15.Basis != "7д" || week.Up15.Median != 410000 || week.Up15.Sales24 != 0 {
+		t.Fatalf("7-day fallback target is wrong: %+v", week)
+	}
+	stale := s
+	stale.LotChecked = now - 20*60 - 1
+	if got := buildArtifactOffersForItem(item, stale, now); len(got) != 0 {
+		t.Fatalf("stale snapshot offers = %d, want 0", len(got))
+	}
+	failed := s
+	failed.Failure = "ошибка"
+	if got := buildArtifactOffersForItem(item, failed, now); len(got) != 0 {
+		t.Fatalf("failed snapshot offers = %d, want 0", len(got))
+	}
+	all := buildArtifactOffers(map[string]Item{
+		item.ID:     item,
+		"other":     {ID: "other", Name: "Не артефакт", Cat: "weapon"},
+		"empty-art": {ID: "empty-art", Name: "Без лотов", Cat: "artefact"},
+	}, []Snapshot{s, {ID: "other", LotChecked: now, Lots: s.Lots}, {ID: "empty-art", LotChecked: now}}, now)
+	if len(all) != 5 {
+		t.Fatalf("wrapper offers = %d, want 5", len(all))
 	}
 }
