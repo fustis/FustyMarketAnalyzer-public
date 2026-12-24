@@ -13,9 +13,11 @@ import (
 )
 
 // Leave room for the remote watchlist (at most 70 auction requests/minute).
-// The server headers, Retry-After and shared-budget detection can lower this.
+// 110 + 70 = 180 of the 200 requests/minute in the 400-point server budget,
+// keeping a 40-point margin. Server headers, Retry-After and shared-budget
+// detection can lower the effective rate further.
 const (
-	hybridLocalLimit   = 90
+	hybridLocalLimit   = 110
 	defaultPushSeconds = 100
 	minPushSeconds     = 90
 )
