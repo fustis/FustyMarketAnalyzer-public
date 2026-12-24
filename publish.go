@@ -96,12 +96,15 @@ func publishWatchlist(parent context.Context, a *App, duration time.Duration, wo
 	// Each ID was scheduled once. A previously cached row is not a new check.
 	st.Checked = a.completed
 	st.Waiting = max(0, st.Total-st.Checked-st.Failed)
-	fmt.Printf("watchlist: total=%d checked=%d active=%d rows=%d requests=%d throttled=%d errors=%d\n",
-		st.Total, st.Checked, st.Active, len(st.Rows), st.Rate.Requests, st.Rate.Throttled, st.Rate.Errors)
+	fmt.Printf("watchlist: total=%d checked=%d active=%d rows=%d requests=%d throttled=%d errors=%d warning=%q\n",
+		st.Total, st.Checked, st.Active, len(st.Rows), st.Rate.Requests, st.Rate.Throttled, st.Rate.Errors, st.Warning)
 	if err := parent.Err(); err != nil {
 		return err
 	}
 	if st.Paused || st.LastSuccess == 0 || st.Checked == 0 {
+		if st.Warning != "" {
+			return fmt.Errorf("нет завершённых проверок (%s), предыдущая публикация сохранена", st.Warning)
+		}
 		return errors.New("нет завершённых проверок, предыдущая публикация сохранена")
 	}
 	if st.Active == 0 && (st.Checked < st.Total || st.Failed > 0 || st.Stale > 0) {
