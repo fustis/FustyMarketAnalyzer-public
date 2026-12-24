@@ -244,11 +244,15 @@ func (a *App) take() (task, bool) {
 	// Manual checks first. Rotate hot refreshes and discovery so neither queue starves.
 	var manual, hot, cold, warm, retry, fresh *Item
 	best := int64(-1 << 60)
+	unverified := 0
 	for i := range a.order {
 		it := &a.order[i]
 		m := a.status[it.ID]
 		if m.busy || a.cloudFresh(it.ID, now) && !m.priority {
 			continue
+		}
+		if !m.verified {
+			unverified++
 		}
 		if m.priority {
 			manual = it
@@ -306,6 +310,11 @@ func (a *App) take() (task, bool) {
 			}
 			discover := cold != nil && !a.status[cold.ID].verified
 			chooseCold := a.round%4 == 0 || discover && a.round%2 == 0 && best < 450
+			if hot != nil && best >= 90 && unverified < 8 {
+				// Once the catalogue has been checked, an overdue refresh queue
+				// takes precedence over rechecking non-liquid items.
+				chooseCold = a.round%16 == 0
+			}
 			if cold != nil && (hot == nil || chooseCold && hot.ID != a.focus) {
 				selected = cold
 			} else {
