@@ -112,8 +112,11 @@ func TestBuildArtifactOffersAnalyzesEveryLot(t *testing.T) {
 		byPrice[o.Price] = o
 	}
 	first := byPrice[90000]
-	if first.Quality != "Особый" || first.QualityRank != 2 || first.Upgrade != 0 || first.Amount != 1 || first.Unit != 90000 || first.Checked != s.LotChecked {
+	if first.Quality != "Особый" || first.QualityRank != 2 || first.Upgrade != 0 || first.Amount != 1 || first.Unit != 90000 || first.Checked != s.LotChecked || first.Stale {
 		t.Fatalf("unexpected first offer: %+v", first)
+	}
+	if first.NativeAbove24 != 3 || first.NativeAbove7 != 3 {
+		t.Fatalf("sales at or above this lot price = %d/%d, want 3/3", first.NativeAbove24, first.NativeAbove7)
 	}
 	if first.Native == nil || first.Native.Median != 100000 || first.Native.Basis != "24ч" || first.Native.Sales24 != 3 {
 		t.Fatalf("unexpected native target: %+v", first.Native)
@@ -136,19 +139,28 @@ func TestBuildArtifactOffersAnalyzesEveryLot(t *testing.T) {
 	if top.Upgrade != 15 || top.Native == nil || top.Up10 != nil || top.Up15 != nil {
 		t.Fatalf("+15 lot must use only its native target: %+v", top)
 	}
+	if top.NativeAbove24 != 1 || top.NativeAbove7 != 2 {
+		t.Fatalf("+15 sales above lot = %d/%d, want 1/2", top.NativeAbove24, top.NativeAbove7)
+	}
 	week := byPrice[50000]
 	if week.QualityRank != 3 || week.Native != nil || week.Up15 == nil || week.Up15.Basis != "7д" || week.Up15.Median != 410000 || week.Up15.Sales24 != 0 {
 		t.Fatalf("7-day fallback target is wrong: %+v", week)
 	}
 	stale := s
 	stale.LotChecked = now - 20*60 - 1
-	if got := buildArtifactOffersForItem(item, stale, now); len(got) != 0 {
-		t.Fatalf("stale snapshot offers = %d, want 0", len(got))
+	if got := buildArtifactOffersForItem(item, stale, now); len(got) != 5 || !got[0].Stale || got[0].Checked != stale.LotChecked {
+		t.Fatalf("stale snapshot must stay analyzable but flagged: %+v", got)
 	}
 	failed := s
 	failed.Failure = "ошибка"
-	if got := buildArtifactOffersForItem(item, failed, now); len(got) != 0 {
-		t.Fatalf("failed snapshot offers = %d, want 0", len(got))
+	if got := buildArtifactOffersForItem(item, failed, now); len(got) != 5 || !got[0].Stale {
+		t.Fatalf("failed snapshot must stay analyzable but flagged: %+v", got)
+	}
+	zero := s
+	zero.LotChecked = 0
+	zero.Checked = now - 30
+	if got := buildArtifactOffersForItem(item, zero, now); len(got) != 5 || !got[0].Stale || got[0].Checked != zero.Checked {
+		t.Fatalf("missing LotChecked must fall back to Checked and be stale: %+v", got)
 	}
 	all := buildArtifactOffers(map[string]Item{
 		item.ID:     item,
