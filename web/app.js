@@ -217,11 +217,11 @@ function renderDaily(d){
  el.hidden=false;
  const r=d.Row,today=daily[daily.length-1],weekDay=today.Day-7*86400;
  const week=d.WeekAgoMedian>0?{median:d.WeekAgoMedian,sales:d.WeekAgoSales,pct:d.WeekChangePct}:null;
- const summary=week?`Неделю назад (${dayLabel(weekDay)}): <b>${rub(week.median)}</b> → сейчас <b>${rub(r.Median)}</b> · <b class="${tone(week.pct)}">${week.pct>=0?'+':''}${pct(week.pct)}</b>`:`Неделю назад (${dayLabel(weekDay)}): сделок не было`;
+ const summary=week?`Неделю назад (${dayLabel(weekDay)}): <b>${rub(week.median)}</b> → сейчас <b>${rub(r.Median)}</b> · <b class="${tone(week.pct)}">${pct(week.pct)}</b>`:`Неделю назад (${dayLabel(weekDay)}): сделок не было`;
  let prev=0;
  const rows=daily.map(x=>{
   let chg='—';
-  if(x.Sales>0&&x.Median>0){if(prev>0){const dv=x.Median-prev;chg=`<span class="${tone(dv)}">${dv>=0?'+':''}${pct(dv/prev*100)}</span>`;}prev=x.Median;}
+  if(x.Sales>0&&x.Median>0){if(prev>0){const dv=x.Median-prev;chg=`<span class="${tone(dv)}">${pct(dv/prev*100)}</span>`;}prev=x.Median;}
   const cls=x.Day===today.Day?'today':x.Day===weekDay?'week':'';
   const mark=x.Day===today.Day?' · сегодня':x.Day===weekDay?' · неделю назад':'';
   return `<tr class="${cls}"><td>${dayLabel(x.Day)}${mark}</td><td>${x.Sales>0?rub(x.Median):'—'}</td><td>${x.Sales>0?cash(x.Sales):'—'}</td><td>${chg}</td></tr>`;
