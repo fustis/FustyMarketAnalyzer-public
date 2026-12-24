@@ -222,7 +222,7 @@ func compare(p []Sale, at, w int64) (sample, bool) {
 	v.move = 100 * (v.latest/v.reference - 1)
 	// A partial return to the historical median is a scenario, not a probability.
 	if math.Abs(v.move) >= 2.5 && math.Abs(v.move) <= 40 {
-		v.projection = math.Max(-6, math.Min(6, 100*(v.reference/v.latest-1)/3))
+		v.projection = math.Max(-20, math.Min(20, 100*(v.reference/v.latest-1)/3))
 	}
 	return v, true
 }
@@ -373,5 +373,60 @@ func detailFor(s Snapshot, r Row, now, span int64) Detail {
 	d := Detail{Row: r, DayLevels: saleLevels(p, now), Stats: statistics(prices), Partial: s.HistoryFrom > now-span, Points: makeSeries(prices, now-span, now, step),
 		Offers: lots, Sales: prices[:min(len(prices), 200)], HistoryIssue: s.HistoryIssue, LotsIssue: s.LotsIssue, HistoryFrom: s.HistoryFrom, TotalHistory: s.TotalHistory, Stored: int64(len(p))}
 	d.Hourly = hourlySales(p, now)
+	d.Daily = dailyPrices(p, now, 14)
+	today := mskDayStart(now)
+	weekAgo := today - 7*day
+	for _, dp := range d.Daily {
+		if dp.Day == weekAgo && dp.Sales > 0 && safePrice(dp.Median) {
+			d.WeekAgoMedian = dp.Median
+			d.WeekAgoSales = dp.Sales
+			if safePrice(r.Median) {
+				d.WeekChangePct = 100 * (r.Median/dp.Median - 1)
+			}
+			break
+		}
+	}
 	return d
+}
+
+const mskOffset int64 = 3 * hour
+
+func mskDayStart(t int64) int64 {
+	x := t + mskOffset
+	return x - ((x%day)+day)%day - mskOffset
+}
+
+// dailyPrices returns a fixed calendar of MSK days (oldest first), including
+// days without sales so the UI can show gaps instead of connecting far dates.
+func dailyPrices(p []Sale, now int64, days int) []DailyPrice {
+	if days <= 0 {
+		return nil
+	}
+	today := mskDayStart(now)
+	start := today - int64(days-1)*day
+	buckets := make([][]Sale, days)
+	for _, s := range p {
+		if s.Time < start || s.Time >= today+day {
+			continue
+		}
+		idx := int((mskDayStart(s.Time) - start) / day)
+		if idx >= 0 && idx < days {
+			buckets[idx] = append(buckets[idx], s)
+		}
+	}
+	out := make([]DailyPrice, days)
+	for i, group := range buckets {
+		dp := DailyPrice{Day: start + int64(i)*day}
+		if len(group) > 0 {
+			st := statistics(group)
+			dp.Sales = st.Count
+			dp.Volume = st.Volume
+			dp.Mean = st.Mean
+			dp.Median = st.Median
+			dp.Min = st.Min
+			dp.Max = st.Max
+		}
+		out[i] = dp
+	}
+	return out
 }
