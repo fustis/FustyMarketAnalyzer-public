@@ -32,14 +32,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Test and build the snapshot publisher
+      - name: Build the snapshot publisher
         env:
           CGO_ENABLED: "0"
           RUN_MINUTES: ${{ inputs.minutes || '5' }}
         run: |
           set -euo pipefail
           [[ "$RUN_MINUTES" =~ ^[1-5]$ ]] || { echo "minutes must be 1..5" >&2; exit 2; }
-          go test -buildvcs=false -count=1 -run 'Test(Publish|Compact|Watchlist|Cloud|RequestBudget)' .
           go build -buildvcs=false -trimpath -ldflags="-s -w" -o build/fusty-market-analyzer .
 
       - name: Checkout private data

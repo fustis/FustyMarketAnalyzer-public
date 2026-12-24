@@ -4,6 +4,18 @@ const GH_API = "https://api.github.com";
 const DEFAULT_API = "https://api.telegram.org";
 const MIN_ROI = 10;
 const QUALITY_NAMES = ["Обычный", "Необычный", "Особый", "Редкий", "Исключительный", "Легендарный", "Уникальный"];
+const PUSHED_KEY = "latest_pushed";
+const LAPTOP_FRESH_SECONDS = 180;
+const LATEST_MEMO_MS = 5000;
+let latestMemo = { key: "", at: 0, value: null };
+
+export function resetCaches() {
+  latestMemo = { key: "", at: 0, value: null };
+}
+
+function validLatest(data) {
+  return !!data && typeof data === "object" && Array.isArray(data.items) && typeof data.region === "string";
+}
 
 export default {
   async fetch(request, env) {
@@ -33,6 +45,9 @@ export default {
     if (url.pathname === "/api/latest" && request.method === "GET") {
       return handleLatest(request, env);
     }
+    if (url.pathname === "/api/publish" && request.method === "POST") {
+      return handlePublish(request, env);
+    }
     if (url.pathname === "/api/dispatch" && request.method === "POST") {
       if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
       return json(await dispatchCollection(env));
@@ -40,6 +55,10 @@ export default {
     return json({ error: "not found" }, 404);
   },
   async scheduled(event, env) {
+    const pushed = await readPushed(env);
+    if (pushed && pushed.pushedAt && Math.floor(Date.now() / 1000) - pushed.pushedAt < LAPTOP_FRESH_SECONDS) {
+      return;
+    }
     await dispatchCollection(env);
   },
 };
@@ -70,7 +89,7 @@ async function dispatchCollection(env) {
           return { ok: true, skipped: "active run" };
         }
         const created = Date.parse(run.created_at || "");
-        if (Number.isFinite(created) && now - created < 4 * 60 * 1000) {
+        if (Number.isFinite(created) && now - created < 150 * 1000) {
           return { ok: true, skipped: "recent run" };
         }
       }
@@ -153,6 +172,21 @@ async function validateMiniAppInitData(initData, env, nowSec = Math.floor(Date.n
   return user;
 }
 
+// The Mini App only renders these fields; dropping charts and raw history
+// keeps its periodic refresh small.
+const MINIAPP_FIELDS = [
+  "key", "id", "name", "category", "pack", "variant", "quality", "quality_rank",
+  "ask", "median", "sales", "offers", "change_pct", "stale", "trend", "trade", "reason",
+];
+
+function slimItem(item) {
+  const out = {};
+  for (const field of MINIAPP_FIELDS) {
+    if (item && item[field] !== undefined) out[field] = item[field];
+  }
+  return out;
+}
+
 async function handleMiniAppData(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data") || "";
   let user;
@@ -171,7 +205,7 @@ async function handleMiniAppData(request, env) {
       generated_at: latest.generated_at || 0,
       summary: latest.summary || {},
       config: latest.config || {},
-      items: latest.items || [],
+      items: (latest.items || []).map(slimItem),
     });
   } catch {
     return json({ error: "data unavailable" }, 502);
@@ -237,14 +271,91 @@ async function fetchDataFile(env, path) {
   return res;
 }
 
-async function getLatest(env) {
-  const res = await fetchDataFile(env, "latest.json");
-  if (!res.ok) throw new Error("latest.json unavailable");
-  const data = await res.json();
-  if (!data || typeof data !== "object" || !Array.isArray(data.items)) {
-    throw new Error("latest.json has wrong shape");
+async function readPushed(env, needData = false) {
+  const kv = env && env.MARKET_KV;
+  if (!kv) return null;
+  try {
+    const { value, metadata } = await kv.getWithMetadata(PUSHED_KEY, "text");
+    if (!value || !metadata) return null;
+    const pushedAt = Number(metadata.pushed_at) || 0;
+    const generatedAt = Number(metadata.generated_at) || 0;
+    if (!needData) return { pushedAt, generatedAt, data: null };
+    let data;
+    try {
+      data = JSON.parse(value);
+    } catch {
+      return null;
+    }
+    if (!validLatest(data)) return null;
+    return { pushedAt, generatedAt, data };
+  } catch {
+    return null;
   }
-  return data;
+}
+
+async function getLatest(env) {
+  const key = `${env.GITHUB_DATA_REPO || ""}|${env.GITHUB_DATA_BRANCH || ""}|${env.MARKET_KV ? "kv" : "no-kv"}`;
+  const now = Date.now();
+  if (latestMemo.value && latestMemo.key === key && now - latestMemo.at < LATEST_MEMO_MS) {
+    return latestMemo.value;
+  }
+  const pushed = await readPushed(env, true);
+  if (pushed && pushed.pushedAt && Math.floor(now / 1000) - pushed.pushedAt <= LAPTOP_FRESH_SECONDS) {
+    latestMemo = { key, at: now, value: pushed.data };
+    return pushed.data;
+  }
+  try {
+    const res = await fetchDataFile(env, "latest.json");
+    if (!res.ok) throw new Error("latest.json unavailable");
+    const data = await res.json();
+    if (!validLatest(data)) throw new Error("latest.json has wrong shape");
+    latestMemo = { key, at: now, value: data };
+    return data;
+  } catch (err) {
+    if (pushed && pushed.data) {
+      latestMemo = { key, at: now, value: pushed.data };
+      return pushed.data;
+    }
+    throw err;
+  }
+}
+
+async function handlePublish(request, env) {
+  if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
+  const kv = env.MARKET_KV;
+  if (!kv) return json({ ok: false, error: "kv not configured" }, 503);
+  const limit = 16 * 1024 * 1024;
+  let text;
+  try {
+    const raw = new Uint8Array(await request.arrayBuffer());
+    if (raw.length > limit) return json({ ok: false, error: "too large" }, 413);
+    if ((request.headers.get("Content-Encoding") || "").toLowerCase() === "gzip") {
+      const stream = new Response(raw).body.pipeThrough(new DecompressionStream("gzip"));
+      text = await new Response(stream).text();
+    } else {
+      text = new TextDecoder().decode(raw);
+    }
+  } catch {
+    return json({ ok: false, error: "bad body" }, 400);
+  }
+  if (text.length > limit) return json({ ok: false, error: "too large" }, 413);
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return json({ ok: false, error: "bad json" }, 400);
+  }
+  if (!validLatest(data)) return json({ ok: false, error: "bad shape" }, 400);
+  const pushedAt = Math.floor(Date.now() / 1000);
+  try {
+    await kv.put(PUSHED_KEY, text, {
+      metadata: { pushed_at: pushedAt, generated_at: Number(data.generated_at) || 0 },
+    });
+  } catch {
+    return json({ ok: false, error: "kv write failed" }, 503);
+  }
+  resetCaches();
+  return json({ ok: true, pushed_at: pushedAt, items: data.items.length });
 }
 
 function b64encode(text) {
@@ -638,11 +749,13 @@ async function handleSync(request, env) {
 
 async function handleLatest(request, env) {
   if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
-  const res = await fetchDataFile(env, "latest.json");
-  if (!res.ok) return json({ error: "latest.json not found" }, 404);
-  const body = await res.arrayBuffer();
-  return new Response(body, {
-    status: 200,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
-  });
+  try {
+    const latest = await getLatest(env);
+    return new Response(JSON.stringify(latest), {
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  } catch {
+    return json({ error: "latest.json not found" }, 404);
+  }
 }

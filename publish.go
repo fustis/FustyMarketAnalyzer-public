@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// Watchlist cloud builds stay well below the shared EXBO quota: the desktop
+// collector keeps its own limit and the server headers can lower both.
+const cloudWatchlistLimit = 70
+
 // Each build starts from the last published watchlist, not the age of the
 // original seed database. Removing an ID in the bot must survive a restart.
 func prepareWatchlist(a *App) error {
@@ -56,7 +60,7 @@ func publishWatchlist(parent context.Context, a *App, duration time.Duration, wo
 		return err
 	}
 	a.src.compact = true
-	a.src.rate.perMinute = 45
+	a.src.rate.perMinute = cloudWatchlistLimit
 	a.src.rate.maxRequests = budget
 	ctx, cancel := context.WithTimeout(a.fetchCtx, duration)
 	defer cancel()

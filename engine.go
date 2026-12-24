@@ -44,6 +44,9 @@ type App struct {
 	stop                   context.CancelFunc
 	fetchCtx               context.Context
 	cancelFetch            context.CancelFunc
+	artifactOfferCache     responseCache
+	itemOfferCache         responseCache
+	push                   *cloudPush
 }
 
 func newApp(dir string, db *Storage, src *Source) (*App, error) {
@@ -138,6 +141,7 @@ func (a *App) configure(c Config) error {
 	old := a.cfg
 	a.cfg = c
 	a.changes++
+	a.dropOffersCache()
 	if old.Region != c.Region {
 		a.focus = ""
 		a.cancelFetch()

@@ -237,7 +237,7 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
     html += '<div class="stat"><b>' + esc(s.active != null ? s.active : '—') + '</b><span>активных позиций</span></div>';
     html += '<div class="stat"><b>' + items.length + '</b><span>строк в мониторинге</span></div>';
     document.getElementById('summary').innerHTML = html;
-    document.getElementById('subtitle').textContent = 'STALZONE · ' + (state.data.region || 'RU') + ' · автообновление 10 с';
+    document.getElementById('subtitle').textContent = 'STALZONE · ' + (state.data.region || 'RU') + ' · автообновление 15 с';
   }
   function itemHtml(item) {
     var change = Number(item.change_pct) || 0;
@@ -334,7 +334,7 @@ h1 small{display:block;font-size:11px;color:var(--muted);font-weight:500;letter-
     render();
   });
   document.getElementById('refresh').addEventListener('click', load);
-  setInterval(load, 10000);
+  setInterval(load, 15000);
   setInterval(function () {
     if (state.data) document.getElementById('updated').textContent = 'данные ' + timeMsk(state.data.generated_at) + ' МСК · ' + age(state.data.generated_at);
   }, 1000);

@@ -1,13 +1,30 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"time"
 )
 
-// Leave room for the remote watchlist (at most 45 auction requests/minute).
+// Leave room for the remote watchlist (at most 70 auction requests/minute).
 // The server headers, Retry-After and shared-budget detection can lower this.
-const hybridLocalLimit = 90
+const (
+	hybridLocalLimit   = 90
+	defaultPushSeconds = 100
+	minPushSeconds     = 90
+)
+
+type cloudPush struct {
+	URL      string
+	Token    string
+	Interval time.Duration
+}
 
 // This is the entire cloud status exposed to the UI. Never return CloudConfig.
 type CloudStatus struct {
@@ -15,12 +32,27 @@ type CloudStatus struct {
 	Region, Error                                                 string
 	Interval, LastAttempt, LastSync, ExportedAt, NewestLots, Next int64
 	Requests, Successes, Total, Fresh                             int
+	PushAt                                                        int64
+	PushError                                                     string
 }
 
 func (a *App) initCloud(cfg CloudConfig, only bool) {
 	a.cloudOnly = only
 	a.cloudRefresh = make(chan struct{}, 1)
+	a.push = nil
 	a.cloud = CloudStatus{Hybrid: !only, Interval: int64(cfg.pollInterval() / time.Second)}
+	if cfg.Push && !only && cfg.URL != "" {
+		if u, err := publishURL(cfg.URL); err == nil {
+			secs := cfg.PushSeconds
+			if secs == 0 {
+				secs = defaultPushSeconds
+			}
+			if secs < minPushSeconds {
+				secs = minPushSeconds
+			}
+			a.push = &cloudPush{URL: u, Token: cfg.Token, Interval: time.Duration(secs) * time.Second}
+		}
+	}
 }
 
 // Called with a.mu held. The cloud and desktop can be on different regions.
@@ -60,6 +92,80 @@ func (a *App) startCloud() {
 			}
 		}
 	}()
+	if a.push != nil {
+		a.workers.Add(1)
+		go func() {
+			defer a.workers.Done()
+			a.pushLoop(*a.push)
+		}()
+	}
+}
+
+func (a *App) pushLoop(p cloudPush) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-timer.C:
+		}
+		a.mu.RLock()
+		paused := a.paused
+		a.mu.RUnlock()
+		if !paused {
+			err := a.pushLatest(a.ctx, p)
+			a.mu.Lock()
+			if err == nil {
+				a.cloud.PushAt = timestamp()
+				a.cloud.PushError = ""
+			} else if a.cloud.PushError == "" {
+				a.cloud.PushError = err.Error()
+			}
+			a.mu.Unlock()
+		}
+		timer.Reset(p.Interval)
+	}
+}
+
+// pushLatest sends the current full-catalog snapshot to the Worker so that
+// Telegram and the Mini App see fresh prices without waiting for GitHub Actions.
+func (a *App) pushLatest(parent context.Context, p cloudPush) error {
+	body, err := json.Marshal(buildLatest(a.state(), timestamp()))
+	if err != nil {
+		return errors.New("не удалось подготовить снимок")
+	}
+	var buf bytes.Buffer
+	z, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return errors.New("не удалось сжать снимок")
+	}
+	if _, err = z.Write(body); err != nil {
+		return errors.New("не удалось сжать снимок")
+	}
+	if err = z.Close(); err != nil {
+		return errors.New("не удалось сжать снимок")
+	}
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", p.URL, &buf)
+	if err != nil {
+		return errors.New("некорректный адрес публикации")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set("Authorization", "Bearer "+p.Token)
+	req.Header.Set("User-Agent", ua)
+	res, err := (&http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	if err != nil {
+		return errors.New("облако недоступно для публикации")
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+	if res.StatusCode != 200 && res.StatusCode != 204 {
+		return fmt.Errorf("облако не приняло снимок: HTTP %d", res.StatusCode)
+	}
+	return nil
 }
 
 func (a *App) syncCloud() {
@@ -208,6 +314,7 @@ func (a *App) applyCloud(b SyncBundle) error {
 	if newestLot > a.newestLot {
 		a.newestLot = newestLot
 	}
+	a.dropOffersCache()
 	return nil
 }
 

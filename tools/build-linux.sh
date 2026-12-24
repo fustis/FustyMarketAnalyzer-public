@@ -45,6 +45,7 @@ go test "${flags[@]}" -count=1 -timeout 90s ./...
 go vet "${flags[@]}" ./...
 if command -v node >/dev/null; then
     node --check web/app.js
+    node --check web/daynight.js
     node --check web/charts.js
 fi
 if "$test_window"; then

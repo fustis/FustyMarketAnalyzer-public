@@ -81,6 +81,7 @@ const CH = {
       document.getElementById('crossDot').setAttribute('cy',y);
       tip.hidden=false;
       tip.innerHTML=`<b>${CH.label(p.Time,true)}</b>
+        <div>${marketHours.label(p.Time)}</div>
         <div>Медиана <strong>${CH.cash(p.Median)} ₽</strong></div>
         <div>Средняя <strong>${CH.cash(p.Mean)} ₽</strong></div>
         <div>Продано <strong>${CH.cash(p.Volume)} шт.</strong></div>

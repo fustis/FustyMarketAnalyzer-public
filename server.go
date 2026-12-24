@@ -110,7 +110,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, map[string]string{"app": "fusty-market-analyzer", "version": appVersion})
 	})
-	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { send(w, 200, a.state()) })
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { sendR(w, r, 200, a.state()) })
 	mux.HandleFunc("GET /api/artifacts", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
 		items := make([]Item, 0, 128)
@@ -122,7 +122,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		region := a.cfg.Region
 		a.mu.RUnlock()
 		sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-		send(w, 200, map[string]any{"region": region, "items": items})
+		sendR(w, r, 200, map[string]any{"region": region, "items": items})
 	})
 	mux.HandleFunc("GET /api/artifact-ladder", func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("item")
@@ -145,7 +145,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		}
 		ladder := buildArtifactLadder(item, snap, timestamp())
 		ladder.Region = region
-		send(w, 200, ladder)
+		sendR(w, r, 200, ladder)
 	})
 	mux.HandleFunc("GET /api/artifact-offers", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
@@ -157,46 +157,53 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		}
 		region, fee, extra := a.cfg.Region, a.cfg.Fee, a.cfg.Extra
 		a.mu.RUnlock()
-		now := timestamp()
-		var offers []ArtifactOffer
-		err := a.db.all(region, func(s Snapshot) {
-			item, ok := items[s.ID]
-			if !ok {
-				return
+		key := fmt.Sprintf("%s|%g|%d", region, fee, extra)
+		entry, err := a.artifactOfferCache.get(key, offersCacheTTL, func() ([]byte, error) {
+			now := timestamp()
+			var offers []ArtifactOffer
+			err := a.db.all(region, func(s Snapshot) {
+				item, ok := items[s.ID]
+				if !ok {
+					return
+				}
+				offers = append(offers, buildArtifactOffersForItem(item, s, now)...)
+			})
+			if err != nil {
+				return nil, fmt.Errorf("не удалось прочитать снимки артефактов")
 			}
-			offers = append(offers, buildArtifactOffersForItem(item, s, now)...)
+			sort.SliceStable(offers, func(i, j int) bool {
+				a, b := offers[i], offers[j]
+				if a.ID != b.ID {
+					return a.ID < b.ID
+				}
+				if a.QualityRank != b.QualityRank {
+					return a.QualityRank < b.QualityRank
+				}
+				if a.Upgrade != b.Upgrade {
+					return a.Upgrade < b.Upgrade
+				}
+				if a.Price != b.Price {
+					return a.Price < b.Price
+				}
+				return a.Key < b.Key
+			})
+			catalog := make([]ArtifactRef, 0, len(items))
+			for _, item := range items {
+				catalog = append(catalog, ArtifactRef{ID: item.ID, Name: item.Name})
+			}
+			sort.Slice(catalog, func(i, j int) bool {
+				if catalog[i].Name != catalog[j].Name {
+					return catalog[i].Name < catalog[j].Name
+				}
+				return catalog[i].ID < catalog[j].ID
+			})
+			return json.Marshal(map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "catalog": catalog, "offers": offers})
 		})
 		if err != nil {
-			problem(w, 500, "не удалось прочитать снимки артефактов")
+			problem(w, 500, err.Error())
 			return
 		}
-		sort.SliceStable(offers, func(i, j int) bool {
-			a, b := offers[i], offers[j]
-			if a.ID != b.ID {
-				return a.ID < b.ID
-			}
-			if a.QualityRank != b.QualityRank {
-				return a.QualityRank < b.QualityRank
-			}
-			if a.Upgrade != b.Upgrade {
-				return a.Upgrade < b.Upgrade
-			}
-			if a.Price != b.Price {
-				return a.Price < b.Price
-			}
-			return a.Key < b.Key
-		})
-		catalog := make([]ArtifactRef, 0, len(items))
-		for _, item := range items {
-			catalog = append(catalog, ArtifactRef{ID: item.ID, Name: item.Name})
-		}
-		sort.Slice(catalog, func(i, j int) bool {
-			if catalog[i].Name != catalog[j].Name {
-				return catalog[i].Name < catalog[j].Name
-			}
-			return catalog[i].ID < catalog[j].ID
-		})
-		send(w, 200, map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "catalog": catalog, "offers": offers})
+		serveCachedJSON(w, r, entry, 200)
 	})
 	mux.HandleFunc("GET /api/item-offers", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
@@ -208,21 +215,28 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		}
 		cfg := a.cfg
 		a.mu.RUnlock()
-		now := timestamp()
-		var offers []ItemOffer
-		err := a.db.all(cfg.Region, func(s Snapshot) {
-			item, ok := items[s.ID]
-			if !ok {
-				return
+		cfgKey, _ := json.Marshal(cfg)
+		entry, err := a.itemOfferCache.get(string(cfgKey), offersCacheTTL, func() ([]byte, error) {
+			now := timestamp()
+			var offers []ItemOffer
+			err := a.db.all(cfg.Region, func(s Snapshot) {
+				item, ok := items[s.ID]
+				if !ok {
+					return
+				}
+				offers = append(offers, buildItemOffersForItem(item, s, cfg, now)...)
+			})
+			if err != nil {
+				return nil, fmt.Errorf("не удалось прочитать снимки предметов")
 			}
-			offers = append(offers, buildItemOffersForItem(item, s, cfg, now)...)
+			sortItemOffers(offers)
+			return json.Marshal(map[string]any{"region": cfg.Region, "now": now, "fee": cfg.Fee, "extra": cfg.Extra, "catalog_items": len(items), "offers": offers})
 		})
 		if err != nil {
-			problem(w, 500, "не удалось прочитать снимки предметов")
+			problem(w, 500, err.Error())
 			return
 		}
-		sortItemOffers(offers)
-		send(w, 200, map[string]any{"region": cfg.Region, "now": now, "fee": cfg.Fee, "extra": cfg.Extra, "catalog_items": len(items), "offers": offers})
+		serveCachedJSON(w, r, entry, 200)
 	})
 	mux.HandleFunc("GET /api/series", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -238,7 +252,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		if strings.Contains(r.UserAgent(), "Edg/") {
 			a.opened.Do(func() { lifecycle("first item displayed in Edge") })
 		}
-		send(w, 200, d)
+		sendR(w, r, 200, d)
 	})
 	mux.HandleFunc("GET /api/feed", func(w http.ResponseWriter, r *http.Request) {
 		st := a.state()
@@ -262,7 +276,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 			}
 			allowed[row.Key] = true
 		}
-		send(w, 200, a.db.feed(r.Context(), st.Config.Region, allowed, kind))
+		sendR(w, r, 200, a.db.feed(r.Context(), st.Config.Region, allowed, kind))
 	})
 	mux.HandleFunc("POST /api/options", func(w http.ResponseWriter, r *http.Request) {
 		var c Config
@@ -317,6 +331,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		case "resume":
 			a.setPaused(false)
 			a.warning = ""
+			a.dropOffersCache()
 			if a.cloudRefresh != nil {
 				a.requestCloud()
 			}
@@ -388,6 +403,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 				a.requestCloud()
 				cloudRequested = true
 			}
+			a.dropOffersCache()
 			send(w, 200, map[string]any{"queued": queued, "cloud": cloudRequested})
 			return
 		case "exit":

@@ -11,8 +11,12 @@ GITHUB_DISPATCH_WORKFLOW = "collect.yml"
 GITHUB_DISPATCH_REF = "main"
 MINIAPP_URL = "https://fusty-market-bot.fusty-market-bot.workers.dev:8443/app"
 
+[[kv_namespaces]]
+binding = "MARKET_KV"
+id = "3247007afe884551b0e3bf1fa854cce5"
+
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/3 * * * *"]
 
 # Secrets (set with `npx wrangler secret put <NAME>`):
 # TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, TELEGRAM_ALLOWED_CHAT_ID,

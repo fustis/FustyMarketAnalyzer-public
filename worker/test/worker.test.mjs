@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../src/index.js";
+import { gzipSync } from "node:zlib";
+import worker, { resetCaches } from "../src/index.js";
 
 const latest = {
   version: 1,
@@ -99,10 +100,37 @@ function mockFetch(state) {
   };
 }
 
+function fakeKV() {
+  const store = new Map();
+  return {
+    store,
+    async get(key) {
+      const entry = store.get(key);
+      return entry ? entry.value : null;
+    },
+    async getWithMetadata(key) {
+      const entry = store.get(key);
+      if (!entry) return { value: null, metadata: null };
+      return { value: entry.value, metadata: entry.metadata };
+    },
+    async put(key, value, options = {}) {
+      store.set(key, { value: String(value), metadata: options.metadata || null });
+    },
+  };
+}
+
 function setup() {
-  const state = { sent: [], callbacks: [], puts: [], watchlist: null, workflowRuns: [], dispatches: [] };
+  resetCaches();
+  const state = { sent: [], callbacks: [], puts: [], watchlist: null, workflowRuns: [], dispatches: [], kv: fakeKV() };
   globalThis.fetch = mockFetch(state);
   return state;
+}
+
+function publishRequest(payload, gzip = false) {
+  const body = gzip ? gzipSync(JSON.stringify(payload)) : JSON.stringify(payload);
+  const headers = { Authorization: "Bearer sync-secret", "Content-Type": "application/json" };
+  if (gzip) headers["Content-Encoding"] = "gzip";
+  return new Request("https://bot.example/api/publish", { method: "POST", headers, body });
 }
 
 function tgUpdate(text, chatId = 777, userId = 777) {
@@ -260,6 +288,61 @@ test("scheduled does nothing without dispatch token", async () => {
   const state = setup();
   await worker.scheduled({ cron: "*/10 * * * *" }, { ...env, GITHUB_DISPATCH_TOKEN: "" });
   assert.equal(state.dispatches.length, 0);
+});
+
+test("/api/publish stores a gzipped laptop snapshot and bot reads it", async () => {
+  const state = setup();
+  const mkv = { ...env, MARKET_KV: state.kv };
+  const pushed = {
+    ...latest,
+    generated_at: Math.floor(Date.now() / 1000),
+    items: [{ ...latest.items[0], name: "Свежий водонос", chart: [1, 2, 3] }],
+  };
+  const denied = await worker.fetch(
+    new Request("https://bot.example/api/publish", { method: "POST", body: JSON.stringify(pushed) }),
+    mkv,
+  );
+  assert.equal(denied.status, 401);
+  const bad = await worker.fetch(publishRequest({ region: "RU", items: "no" }), mkv);
+  assert.equal(bad.status, 400);
+  const res = await worker.fetch(publishRequest(pushed, true), mkv);
+  assert.equal(res.status, 200);
+  const ack = await res.json();
+  assert.equal(ack.ok, true);
+  assert.equal(ack.items, 1);
+  const stored = state.kv.store.get("latest_pushed");
+  assert.equal(stored.metadata.generated_at, pushed.generated_at);
+
+  await worker.fetch(tgUpdate("/price водонос"), mkv);
+  assert.match(state.sent[0].text, /Свежий водонос/);
+  const lat = await worker.fetch(
+    new Request("https://bot.example/api/latest", { headers: { Authorization: "Bearer sync-secret" } }),
+    mkv,
+  );
+  assert.equal(lat.status, 200);
+  assert.equal((await lat.json()).items[0].name, "Свежий водонос");
+  const init = await makeInitData(777, env.TELEGRAM_BOT_TOKEN);
+  const mini = await worker.fetch(
+    new Request("https://bot.example/api/miniapp/data", { headers: { "X-Telegram-Init-Data": init } }),
+    mkv,
+  );
+  const miniData = await mini.json();
+  assert.equal(miniData.items[0].name, "Свежий водонос");
+  assert.equal(miniData.items[0].chart, undefined);
+});
+
+test("scheduled skips dispatch while the laptop snapshot is fresh", async () => {
+  const state = setup();
+  const mkv = { ...env, MARKET_KV: state.kv };
+  const pushed = { ...latest, generated_at: Math.floor(Date.now() / 1000) };
+  const res = await worker.fetch(publishRequest(pushed), mkv);
+  assert.equal(res.status, 200);
+  await worker.scheduled({ cron: "*/3 * * * *" }, mkv);
+  assert.equal(state.dispatches.length, 0);
+  state.kv.store.get("latest_pushed").metadata.pushed_at -= 600;
+  resetCaches();
+  await worker.scheduled({ cron: "*/3 * * * *" }, mkv);
+  assert.equal(state.dispatches.length, 1);
 });
 
 async function makeInitData(userId, token, hashOverride = null) {

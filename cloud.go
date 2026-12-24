@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.6.7"
+const appVersion = "1.7.0"
 
 // Secrets are accepted from the environment for headless CI runs and never
 // written to disk. Local desktop runs keep using the protected credentials file.
@@ -49,6 +49,8 @@ type CloudConfig struct {
 	Token       string `json:"token"`
 	Collect     string `json:"collect,omitempty"`
 	PollMinutes int    `json:"poll_minutes,omitempty"`
+	Push        bool   `json:"push,omitempty"`
+	PushSeconds int    `json:"push_seconds,omitempty"`
 }
 
 // By default a configured cloud feed puts the desktop app into read-only cloud
@@ -109,7 +111,30 @@ func validateCloudConfig(c CloudConfig) error {
 	if c.PollMinutes < 0 || c.PollMinutes > 1440 {
 		return errors.New("poll_minutes в cloud.json должно быть от 0 до 1440")
 	}
+	if c.PushSeconds < 0 || c.PushSeconds > 3600 {
+		return errors.New("push_seconds в cloud.json должно быть от 0 до 3600")
+	}
+	if c.PushSeconds > 0 && c.PushSeconds < minPushSeconds {
+		return errors.New("push_seconds в cloud.json должно быть не меньше 90")
+	}
 	return nil
+}
+
+// publishURL derives the Worker publish endpoint from the cloud sync URL.
+func publishURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", errors.New("некорректный адрес облака")
+	}
+	p := strings.TrimSuffix(u.Path, "/")
+	if strings.HasSuffix(p, "/api/sync") {
+		u.Path = strings.TrimSuffix(p, "/api/sync") + "/api/publish"
+	} else {
+		u.Path = "/api/publish"
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
 }
 
 type SyncBundle struct {
@@ -563,6 +588,7 @@ func restrictToWatchlist(dir string, a *App) error {
 	a.status = status
 	a.focus = ""
 	a.changes++
+	a.dropOffersCache()
 	return nil
 }
 
@@ -570,6 +596,7 @@ func (a *App) reload() {
 	a.mu.Lock()
 	_ = a.load()
 	a.changes++
+	a.dropOffersCache()
 	a.mu.Unlock()
 }
 
