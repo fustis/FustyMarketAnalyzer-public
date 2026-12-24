@@ -49,7 +49,13 @@ const qualityBadge=r=>{const q=qualityInfo(r);return q?`<span class="qbadge q-${
 const variantDetail=r=>{const q=qualityInfo(r);if(!q)return r?.Variant||'';return String(r.Variant||'').replace(/^Кач\.\s*\d+\s*·?\s*/,'');};
 const variantLabel=r=>{const q=qualityInfo(r);const rest=variantDetail(r);return q?[q.name,rest].filter(Boolean).join(' · '):(r?.Variant||'');};
 const MIN_ARTIFACT_PRICE=100000;
-const artifactResaleOk=r=>r?.Cat!=='artefact'||Math.max(Number(r.Ask)||0,Number(r.Median)||0)>=MIN_ARTIFACT_PRICE;
+const MIN_RESALE_PRICE=50000;
+const MIN_RESALE_SALES=5;
+const resaleFee=()=>Number(S?.Config?.Fee)||0;
+const resalePriceOk=r=>{if(!r)return false;const p=Number(r.Ask)||Number(r.Median)||0;return r.Cat==='artefact'?p>=MIN_ARTIFACT_PRICE:p>=MIN_RESALE_PRICE;};
+const resaleUseful=r=>resalePriceOk(r)&&(Number(r?.Sales)||0)>=MIN_RESALE_SALES;
+const buyIdea=r=>{const t=r?.Trend||{};const ask=Number(r?.Ask)||0,med=Number(r?.Median)||0,target=Number(t.Target)||0;return t.Direction==='up'&&Number(t.Projected)>=2&&ask>0&&med>0&&ask<=med&&target*(1-resaleFee()/100)>ask;};
+const fallIdea=r=>{const t=r?.Trend||{};const ask=Number(r?.Ask)||0,target=Number(t.Target)||0;return t.Direction==='down'&&Number(t.Projected)<=-1.5&&ask>0&&target<ask;};
 const upgradeOf=r=>{const p=String(r?.Variant||'').split('·').map(x=>x.trim()).find(x=>/^\+\d+$/.test(x));if(!p)return null;const n=Number(p.slice(1));return Number.isFinite(n)?n:null;};
 const artifactRest=r=>String(r?.Variant||'').split('·').map(x=>x.trim()).filter(x=>x&&!/^Кач\.\s*\d+$/.test(x)&&!/^\+\d+$/.test(x)).join(' · ');
 const artifactIdentity=r=>{const q=qualityBadge(r);const rest=artifactRest(r);return `<div class="tname">${thumb(r)}<div><b>${esc(r.Name)}${q?' '+q:''}</b><small>${packLabel(r)}${rest?' · '+esc(rest):''}</small></div></div>`};
@@ -60,7 +66,7 @@ const drafts=new Map();
 let focusSent='';
 const active=()=>S?.Rows.find(r=>r.Key===key);
 const favorite=id=>S.Config.Favorites?.includes(id);
-const profits=()=>S.Rows.filter(r=>!r.Stale&&r.Trade?.Qualifies&&artifactResaleOk(r));
+const profits=()=>S.Rows.filter(r=>!r.Stale&&resaleUseful(r)&&(buyIdea(r)||r.Trade?.Qualifies));
 const demandRatio=(n,total)=>cash(n)+' из '+cash(total);
 const trendBadge=t=>`<span class="badge ${t.Direction}">${['up','down'].includes(t.Direction)?icon(t.Direction):''}${secName(t.Direction)}</span>`;
 const miniText=r=>[cat(r.Cat),variantDetail(r)].filter(Boolean).join(' · ');
@@ -340,7 +346,7 @@ function syncSegments(){
 }
 function go(next,exactKey=''){
  clearTimeout(feedTimer);feedTicket++;feedKey=exactKey;
- view=next;pageFilter=next==='flip'?'profit':'all';pageSort=next==='flip'?'gain':next==='artifacts'?'artifact':next==='signals'?'size':'time';pageQuery='';pageQuality='';
+ view=next;pageFilter=next==='flip'?'buy':'all';pageSort=next==='flip'?'projected':next==='artifacts'?'artifact':next==='signals'?'size':'time';pageQuery='';pageQuality='';
  $('#market').hidden=next!=='market';$('#secondary').hidden=next==='market';
  window.scrollTo(0,0);
  syncSegments();
@@ -354,8 +360,8 @@ function buildBar(){
  const c=S.Config;
  $('#periodFilters').hidden=true;
  const config={
-  flip:['Перепродажа','Учитываем медиану продаж, ближайшего конкурента и комиссию. Суммы в игровых рублях.',[['profit','По цели'],['demand','Есть спрос'],['full','Все лоты'],['all','Все расчёты'],['period','День и ночь']],[['gain','По прибыли'],['roi','По доходности'],['cost','По стоимости'],['demand','По числу продаж']]],
-  artifacts:['Артефакты','Ликвидные артефакты: редкость цветом, точка «+», цены и перепродажа. Сравнивай уровни +0…+15 внутри одного артефакта и редкости.',[['all','Все'],['profit','Выгодные'],['plus10','+10 и выше'],['up','Рост'],['down','Падение']],[['artifact','По артефакту и +'],['upgrade','По точке (+)'],['price','По цене'],['profit','По прибыли'],['move','По изменению']]],
+  flip:['Перепродажа','Идеи для перепродажи: рост с прибылью после комиссии, возможное падение, выгодные лоты и дневная динамика. Дешёвые и неликвидные позиции скрыты.',[['buy','Купить на рост'],['fall','Может упасть'],['profit','По цели'],['period','День и ночь'],['all','Все расчёты']],[['projected','По прогнозу'],['potential','По потенциалу'],['gain','По прибыли'],['roi','По доходности'],['cost','По стоимости'],['demand','По числу продаж']]],
+  artifacts:['Артефакты','Ликвидные артефакты от 100 000 ₽: редкость цветом, точка «+», цены и перепродажа. Сравнивай уровни +0…+15 внутри одного артефакта и редкости.',[['all','Все'],['profit','Выгодные'],['plus10','+10 и выше'],['up','Рост'],['down','Падение']],[['artifact','По артефакту и +'],['upgrade','По точке (+)'],['price','По цене'],['profit','По прибыли'],['move','По изменению']]],
   signals:['Ценовые сигналы','Оценка возврата к обычной цене. Срок и результаты прошлых проверок указаны для каждого размера лота.',[['all','Все'],['up','Рост'],['down','Снижение'],['tested','Есть проверки'],['flat','Стабильно']],[['size','По изменению'],['activity','По активности'],['time','Сначала свежие']]],
   events:['Лента рынка','Новые лоты, сделки и смена минимальной цены с начала наблюдения. Время указано по твоему компьютеру.',[['all','Всё'],['lot','Лоты'],['sale','Сделки'],['price','Изменения цены']],[]]
  }[view];
@@ -379,8 +385,8 @@ function buildBar(){
  if($('#tableSort'))$('#tableSort').onchange=e=>{pageSort=e.target.value;renderSecondary()};
  if($('#qualityFilter'))$('#qualityFilter').onchange=e=>{pageQuality=e.target.value;renderSecondary()};
  $('#footnote').textContent={
-  flip:`Комиссия ${cash(c.Fee)}%, дополнительные расходы ${rub(c.Extra)} на лот, шаг ${rub(c.Step)} за штуку. ${c.Budget?'Бюджет до '+rub(c.Budget)+'. ':''}Цель от ${rub(c.MinProfit||1)} прибыли и ${cash(c.MinROI)}%. «Есть спрос» оставляет позиции с полным списком лотов и минимум тремя продажами по цене выхода или дороже за 2 ч. Артефакты стоимостью ниже ${rub(MIN_ARTIFACT_PRICE)} здесь скрыты; цвет бейджа показывает редкость. Перед покупкой проверь лот в игре.`,
-  artifacts:'Показаны текущие ликвидные артефакты. Цвет бейджа — редкость (Обычный → Уникальный), колонка «Точка» — уровень заточки +N. Строки с одинаковым названием и редкостью идут по возрастанию +: так видно, как меняется цена от +0 к +10/+15. Это информация, не команда покупать; проверь лот в игре.',
+  flip:`Комиссия ${cash(c.Fee)}%, дополнительные расходы ${rub(c.Extra)} на лот, шаг ${rub(c.Step)} за штуку. ${c.Budget?'Бюджет до '+rub(c.Budget)+'. ':''}Цель от ${rub(c.MinProfit||1)} прибыли и ${cash(c.MinROI)}%. «Купить на рост»: выкуп не выше медианы и ниже цели с учётом комиссии. «Может упасть»: текущая цена выше ожидаемой цели снижения. Скрыты дешёвые и неликвидные позиции: артефакты ниже ${rub(MIN_ARTIFACT_PRICE)}, остальные ниже ${rub(MIN_RESALE_PRICE)}, минимум ${MIN_RESALE_SALES} продаж; цвет бейджа — редкость. Перед покупкой проверь лот в игре.`,
+  artifacts:'Показаны текущие ликвидные артефакты от 100 000 ₽. Цвет бейджа — редкость (Обычный → Уникальный), колонка «Точка» — уровень заточки +N. Строки с одинаковым названием и редкостью идут по возрастанию +: так видно, как меняется цена от +0 к +10/+15. Это информация, не команда покупать; проверь лот в игре.',
   signals:'Ориентир учитывает треть разницы с прежней медианой, максимум 20%. Если проверок меньше четырёх, оценка предварительная. Нажми на предмет, чтобы открыть его историю.',
   events:'Время обнаружения и время события могут отличаться. Исчезновение лота не считается продажей. Поиск охватывает до 10 000 сохранённых событий. В таблице до 150 совпадений по текущим ликвидным позициям.'
  }[view];
@@ -390,9 +396,9 @@ function renderSecondary(){
  if(!S||view==='market')return;
  let rows=[],head=[],empty='Нет подходящих позиций. Попробуй изменить фильтр.',body='';
  const qualityOk=r=>!pageQuality||String(qualityInfo(r)?.rank??'')===pageQuality;
-  const match=r=>qualityOk(r)&&(view!=='flip'||artifactResaleOk(r))&&(r.Name+' '+r.ID+' '+r.Variant+' '+variantLabel(r)).toLowerCase().includes(pageQuery);
+  const match=r=>qualityOk(r)&&(view!=='flip'||resaleUseful(r))&&(r.Name+' '+r.ID+' '+r.Variant+' '+variantLabel(r)).toLowerCase().includes(pageQuery);
  if(view==='artifacts'){
-  rows=S.Rows.filter(r=>r.Cat==='artefact'&&!r.Stale&&match(r)&&(
+  rows=S.Rows.filter(r=>r.Cat==='artefact'&&!r.Stale&&resalePriceOk(r)&&match(r)&&(
    pageFilter==='all'||
    pageFilter==='profit'&&r.Trade?.Qualifies&&r.Trade.Gain>0||
    pageFilter==='plus10'&&(upgradeOf(r)??-1)>=10||
@@ -419,14 +425,37 @@ function renderSecondary(){
  }else if(view==='flip'&&pageFilter==='period'){
   ({rows,head,body,empty}=periodTable(match));
  }else if(view==='flip'){
-  rows=S.Rows.filter(r=>!r.Stale&&r.Trade&&match(r)&&(pageFilter==='all'||(r.Trade.Qualifies&&(pageFilter==='profit'||!r.PartialLots&&(pageFilter==='full'||r.Trade.RecentAtTarget>=3)))));
-  rows.sort((a,b)=>pageSort==='gain'?b.Trade.Gain-a.Trade.Gain:pageSort==='cost'?a.Trade.Cost-b.Trade.Cost:pageSort==='demand'?b.Trade.RecentAtTarget-a.Trade.RecentAtTarget:b.Trade.ROI-a.Trade.ROI);
-  head=['Предмет','Выкуп лота','Предел выкупа','Продать лот','Прибыль','Доходность','Спрос за 2 ч','Лоты','Проверка'];
-  body=rows.map(r=>{
-   const t=r.Trade;
-   return `<tr data-key="${esc(r.Key)}"><td>${tableIdentity(r)}</td><td>${rub(t.Cost)}</td><td>${rub(t.BuyLimit)}</td><td title="За штуку ${rub(t.Resell)}">${rub(t.Gross)}</td><td class="${tone(t.Gain)}"><b>${signed(t.Gain)}${rub(t.Gain)}</b></td><td class="${tone(t.ROI)}">${pct(t.ROI)}</td><td title="Сделки по цене продажи или выше / все продажи">${demandRatio(t.RecentAtTarget,t.RecentSales)}</td><td>${r.PartialLots?part(true):'все'}</td><td>${ago(r.LotChecked)}</td></tr>`;
-  }).join('');
-  if(pageFilter!=='all')empty='Подходящих предложений сейчас нет. Проверь цель, бюджет и условия фильтра.';
+  if(pageFilter==='buy'||pageFilter==='fall'){
+   const isBuy=pageFilter==='buy',fee=resaleFee();
+   const potOf=r=>{const ask=Number(r.Ask)||0,target=Number(r.Trend?.Target)||0;const net=isBuy?target*(1-fee/100)-ask:target-ask;return {net,pct:ask>0?100*net/ask:NaN};};
+   rows=S.Rows.filter(r=>!r.Stale&&match(r)&&(isBuy?buyIdea(r):fallIdea(r)));
+   rows.sort((a,b)=>{
+    const pa=Number(a.Trend?.Projected)||0,pb=Number(b.Trend?.Projected)||0;
+    const xa=potOf(a),xb=potOf(b);
+    if(pageSort==='potential'||pageSort==='roi')return isBuy?xb.pct-xa.pct:Math.abs(xb.pct)-Math.abs(xa.pct);
+    if(pageSort==='cost')return (Number(a.Ask)||0)-(Number(b.Ask)||0);
+    if(pageSort==='demand')return (b.Sales||0)-(a.Sales||0);
+    if(pageSort==='gain')return isBuy?xb.net-xa.net:xa.net-xb.net;
+    return isBuy?pb-pa:pa-pb;
+   });
+   head=['Предмет','Сейчас','Прогноз','Цель',isBuy?'Чистыми после комиссии':'Снижение к цели','24ч','Спрос 24ч','Лоты','Проверка'];
+   body=rows.map(r=>{
+    const tr=r.Trend||{},ask=Number(r.Ask)||0,med=Number(r.Median)||0,target=Number(tr.Target)||0;
+    const x=potOf(r);
+    const sig=isBuy?'<span class="badge up">Купить на рост</span>':'<span class="badge down">Может упасть</span>';
+    return `<tr data-key="${esc(r.Key)}"><td>${r.Cat==='artefact'?artifactIdentity(r):tableIdentity(r)}</td><td><b>${rub(ask)}</b><small class="cellSub">мед. ${rub(med)}</small></td><td>${sig}<small class="cellSub ${tone(tr.Projected)}">${pct(tr.Projected)} · ${duration(tr.Window)}</small></td><td>${rub(target)}</td><td><b class="${tone(x.net)}">${signed(x.net)}${rub(x.net)}</b><small class="cellSub ${tone(x.pct)}">${pct(x.pct)}</small></td><td class="${tone(r.Change)}">${pct(r.Change)}</td><td>${cash(r.Sales)} <small>· проверки ${tr.Trials?tr.Hits+'/'+tr.Trials:'—'}</small></td><td>${cash(r.Offers)}</td><td>${ago(r.LotChecked)}</td></tr>`;
+   }).join('');
+   empty=isBuy?`Нет позиций, где выкуп ниже медианы и даёт прибыль после комиссии ${cash(fee)}%.`:'Нет позиций, где текущая цена выше ожидаемой цели снижения.';
+  }else{
+   rows=S.Rows.filter(r=>!r.Stale&&r.Trade&&match(r)&&(pageFilter==='all'||(r.Trade.Qualifies&&(pageFilter==='profit'||!r.PartialLots&&(pageFilter==='full'||r.Trade.RecentAtTarget>=3)))));
+   rows.sort((a,b)=>pageSort==='gain'?b.Trade.Gain-a.Trade.Gain:pageSort==='cost'?a.Trade.Cost-b.Trade.Cost:pageSort==='demand'?b.Trade.RecentAtTarget-a.Trade.RecentAtTarget:b.Trade.ROI-a.Trade.ROI);
+   head=['Предмет','Выкуп лота','Предел выкупа','Продать лот','Прибыль','Доходность','Спрос за 2 ч','Лоты','Проверка'];
+   body=rows.map(r=>{
+    const t=r.Trade;
+    return `<tr data-key="${esc(r.Key)}"><td>${tableIdentity(r)}</td><td>${rub(t.Cost)}</td><td>${rub(t.BuyLimit)}</td><td title="За штуку ${rub(t.Resell)}">${rub(t.Gross)}</td><td class="${tone(t.Gain)}"><b>${signed(t.Gain)}${rub(t.Gain)}</b></td><td class="${tone(t.ROI)}">${pct(t.ROI)}</td><td title="Сделки по цене продажи или выше / все продажи">${demandRatio(t.RecentAtTarget,t.RecentSales)}</td><td>${r.PartialLots?part(true):'все'}</td><td>${ago(r.LotChecked)}</td></tr>`;
+   }).join('');
+   if(pageFilter!=='all')empty='Подходящих предложений сейчас нет. Проверь цель, бюджет и условия фильтра.';
+  }
  }else if(view==='signals'){
   rows=S.Rows.filter(r=>!r.Stale&&r.Trend.Window&&r.Trend.Direction!=='none'&&match(r)&&(pageFilter==='all'||r.Trend.Direction===pageFilter||pageFilter==='tested'&&r.Trend.Trials>=4));
   rows.sort((a,b)=>pageSort==='activity'?b.Sales-a.Sales:pageSort==='time'?b.Last-a.Last:Math.abs(b.Trend.Projected)-Math.abs(a.Trend.Projected));
