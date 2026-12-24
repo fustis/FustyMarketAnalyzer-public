@@ -221,7 +221,7 @@ func TestForecastDoesNotUseFutureAndSuppressesUnreliablePatterns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := timeline(tc.price, 100, 100, 100, 100)
 			a := forecast(p, anchor-30*hour, anchor)
-			if a.Direction != tc.direction || a.Reference != 100 || a.Latest != float64(tc.price) || math.Abs(a.Projected) > 6 || a.Trials != 0 {
+			if a.Direction != tc.direction || a.Reference != 100 || a.Latest != float64(tc.price) || math.Abs(a.Projected) > 20 || a.Trials != 0 {
 				t.Fatalf("%+v", a)
 			}
 			later := append(history(anchor+hour, 1, 333, 10, 60, ""), p...)
@@ -232,6 +232,9 @@ func TestForecastDoesNotUseFutureAndSuppressesUnreliablePatterns(t *testing.T) {
 	}
 	if q := forecast(timeline(30), anchor-120, anchor); q.Direction != "none" {
 		t.Fatal("short history")
+	}
+	if capDip := forecast(timeline(60, 100, 100, 100, 100), anchor-30*hour, anchor); capDip.Direction != "up" || capDip.Projected != 20 {
+		t.Fatalf("large dip projection should be capped at 20%%: %+v", capDip)
 	}
 	var trend []int64
 	for k := range 17 {
