@@ -46,6 +46,9 @@ type App struct {
 	cancelFetch            context.CancelFunc
 	artifactOfferCache     responseCache
 	itemOfferCache         responseCache
+	artifactTrackMu        sync.Mutex
+	artifactOfferSeen      map[string]trackedArtifactOffer
+	artifactOfferGone      map[string]trackedArtifactGone
 	push                   *cloudPush
 }
 
