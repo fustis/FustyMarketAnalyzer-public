@@ -186,7 +186,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 			}
 			return a.Key < b.Key
 		})
-		send(w, 200, map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "offers": offers})
+		send(w, 200, map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "offers": offers})
 	})
 	mux.HandleFunc("GET /api/series", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
