@@ -152,3 +152,28 @@ func TestHistoryDiscoveryDepth(t *testing.T) {
 		t.Fatalf("deep item: sales=%d requests=%d err=%v", len(d.Sales), deep.rate.state().Requests, err)
 	}
 }
+
+func TestCheckedHotQueueGetsPriorityOverColdRechecks(t *testing.T) {
+	a := testApp(t)
+	for _, m := range a.status {
+		m.verified = true
+		m.due = 0
+	}
+	hot, cold := 0, 0
+	for i := 0; i < 16; i++ {
+		tsk, ok := a.take()
+		if !ok {
+			t.Fatalf("no task on round %d", i)
+		}
+		if tsk.item.ID == "y3nmw" {
+			hot++
+		} else {
+			cold++
+		}
+		a.status[tsk.item.ID].busy = false
+		a.status[tsk.item.ID].due = 0
+	}
+	if hot != 15 || cold != 1 {
+		t.Fatalf("checked hot queue share: hot=%d cold=%d, want 15/1", hot, cold)
+	}
+}
