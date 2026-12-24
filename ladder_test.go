@@ -171,3 +171,18 @@ func TestBuildArtifactOffersAnalyzesEveryLot(t *testing.T) {
 		t.Fatalf("wrapper offers = %d, want 5", len(all))
 	}
 }
+
+func TestArtifactOfferWithoutSalesStillListed(t *testing.T) {
+	now := int64(1800000000)
+	item := Item{ID: "kqr0", Name: "Гелий", Cat: "artefact"}
+	s := Snapshot{ID: item.ID, LotChecked: now - 60, Lots: []Lot{
+		{Start: now - 10, End: now + 1000, Amount: 1, Price: 150000, Variant: "Кач. 2 · +0 · Набор new"},
+	}}
+	offers := buildArtifactOffersForItem(item, s, now)
+	if len(offers) != 1 {
+		t.Fatalf("offers = %d, want 1 even without sales history", len(offers))
+	}
+	if offers[0].Native != nil || offers[0].Up10 != nil || offers[0].Up15 != nil || offers[0].Price != 150000 {
+		t.Fatalf("unexpected offer without targets: %+v", offers[0])
+	}
+}
