@@ -187,7 +187,7 @@ async function fetchDetail(r,mark){
   if(changed){manualLot=null;$('#bookdata').scrollTop=0}
   D=fresh;
   $('#loading').hidden=true;$('#content').hidden=false;
-  displayTitle(D.Row);drawStats();marketHours.render(D.Row);drawBook();drawCalc(changed);
+  displayTitle(D.Row);drawStats();marketHours.render(D.Row);drawBook();drawCalc(changed);renderDaily(D);
   CH.render(D,series);
  }catch(e){
    if(ticket!==requestID||view!=='market')return;
@@ -205,6 +205,30 @@ function drawStats(){
  $$('#stats b').forEach(el=>{const n=el.textContent.replace(/\s/g,'').length;if(n>=9)el.classList.add(n>=11?'xlong':'long')});
  $('#underChart').innerHTML=`<button class="forecast" data-act="forecast">${trendBadge(t)}${t.Projected?`<span>на ${duration(t.Window)} <b class="${tone(t.Projected)}">${pct(t.Projected)}</b></span>`:''}${icon('info')}</button>
  <button class="statusline" data-act="data">${D.Partial||r.PartialLots?part(true):''}${icon('clock')} ${r.Stale?'Данные устарели':'Проверка '+compactTime(r.LotChecked)}</button>`;
+}
+function dayLabel(day){
+ const d=new Date((Number(day)+3*3600)*1000);
+ return String(d.getUTCDate()).padStart(2,'0')+'.'+String(d.getUTCMonth()+1).padStart(2,'0');
+}
+function renderDaily(d){
+ const el=$('#dailyPrices');if(!el)return;
+ const daily=d.Daily||[];
+ if(!daily.length){el.hidden=true;el.innerHTML='';return;}
+ el.hidden=false;
+ const r=d.Row,today=daily[daily.length-1],weekDay=today.Day-7*86400;
+ const week=d.WeekAgoMedian>0?{median:d.WeekAgoMedian,sales:d.WeekAgoSales,pct:d.WeekChangePct}:null;
+ const summary=week?`Неделю назад (${dayLabel(weekDay)}): <b>${rub(week.median)}</b> → сейчас <b>${rub(r.Median)}</b> · <b class="${tone(week.pct)}">${week.pct>=0?'+':''}${pct(week.pct)}</b>`:`Неделю назад (${dayLabel(weekDay)}): сделок не было`;
+ let prev=0;
+ const rows=daily.map(x=>{
+  let chg='—';
+  if(x.Sales>0&&x.Median>0){if(prev>0){const dv=x.Median-prev;chg=`<span class="${tone(dv)}">${dv>=0?'+':''}${pct(dv/prev*100)}</span>`;}prev=x.Median;}
+  const cls=x.Day===today.Day?'today':x.Day===weekDay?'week':'';
+  const mark=x.Day===today.Day?' · сегодня':x.Day===weekDay?' · неделю назад':'';
+  return `<tr class="${cls}"><td>${dayLabel(x.Day)}${mark}</td><td>${x.Sales>0?rub(x.Median):'—'}</td><td>${x.Sales>0?cash(x.Sales):'—'}</td><td>${chg}</td></tr>`;
+ }).reverse().join('');
+ el.innerHTML=`<div class="dailyHead between"><h3>Цены по дням · МСК</h3><span class="note">14 дней · медиана за день</span></div>
+  <p class="dailySummary">${summary}</p>
+  <div class="dailyTableWrap"><table class="dailyTable"><thead><tr><th>День</th><th>Медиана</th><th>Сделки</th><th>Δ к пред. дню</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 function drawBook(){
  const activeLots=book==='lots',items=(activeLots?D.Offers:D.Sales)||[],selected=activeLots?selectedIndex():-1;
@@ -357,7 +381,7 @@ function buildBar(){
  $('#footnote').textContent={
   flip:`Комиссия ${cash(c.Fee)}%, дополнительные расходы ${rub(c.Extra)} на лот, шаг ${rub(c.Step)} за штуку. ${c.Budget?'Бюджет до '+rub(c.Budget)+'. ':''}Цель от ${rub(c.MinProfit||1)} прибыли и ${cash(c.MinROI)}%. «Есть спрос» оставляет позиции с полным списком лотов и минимум тремя продажами по цене выхода или дороже за 2 ч. Артефакты стоимостью ниже ${rub(MIN_ARTIFACT_PRICE)} здесь скрыты; цвет бейджа показывает редкость. Перед покупкой проверь лот в игре.`,
   artifacts:'Показаны текущие ликвидные артефакты. Цвет бейджа — редкость (Обычный → Уникальный), колонка «Точка» — уровень заточки +N. Строки с одинаковым названием и редкостью идут по возрастанию +: так видно, как меняется цена от +0 к +10/+15. Это информация, не команда покупать; проверь лот в игре.',
-  signals:'Ориентир учитывает треть разницы с прежней медианой, максимум 6%. Если проверок меньше четырёх, оценка предварительная. Нажми на предмет, чтобы открыть его историю.',
+  signals:'Ориентир учитывает треть разницы с прежней медианой, максимум 20%. Если проверок меньше четырёх, оценка предварительная. Нажми на предмет, чтобы открыть его историю.',
   events:'Время обнаружения и время события могут отличаться. Исчезновение лота не считается продажей. Поиск охватывает до 10 000 сохранённых событий. В таблице до 150 совпадений по текущим ликвидным позициям.'
  }[view];
 }
@@ -578,7 +602,7 @@ function info(kind){
   ${t.Window?pair('Период оценки',duration(t.Window))+pair('Прежняя медиана · '+cash(t.Previous)+' продаж',rub(t.Reference))+pair('Последняя медиана · '+cash(t.Recent)+' продаж',rub(t.Latest))+pair('Фактическое отклонение',pct(t.Change),tone(t.Change))+(t.Direction!=='none'?pair('Ориентир за штуку',rub(t.Target))+pair('Сценарий изменения',pct(t.Projected),tone(t.Projected)):'')+pair('Совпадений направления',t.Trials?t.Hits+' из '+t.Trials:'Пока нет проверок'):''}
   ${t.Trials?pair('Средняя ошибка сценария',cash(t.ModelError,2)+'%')+pair('Ошибка при неизменной цене',cash(t.BaselineError,2)+'%'):''}
   <p>Сравниваем медиану последних сделок с медианой четырёх предыдущих периодов. Нужно от 8 продаж в последнем периоде и от 16 в предыдущих вместе. При отклонении меньше 2,5% считаем цену стабильной. При большом разбросе пропускаем сигнал.</p>
-  <p>Ориентир предполагает возврат на треть расстояния до прежней медианы, но не более чем на 6%. Проверки в прошлом сравнивают направление с медианой следующего завершённого периода. При четырёх проверках и более оставляем только сценарии с большинством совпадений и меньшей ошибкой, чем при неизменной цене. Это оценка без гарантии результата.</p>`,'forecast');
+  <p>Ориентир предполагает возврат на треть расстояния до прежней медианы, но не более чем на 20%. Проверки в прошлом сравнивают направление с медианой следующего завершённого периода. При четырёх проверках и более оставляем только сценарии с большинством совпадений и меньшей ошибкой, чем при неизменной цене. Это оценка без гарантии результата.</p>`,'forecast');
  show('Как считаем',`<h3>Цена за штуку</h3><p>Сравниваем только лоты одного размера. Делим выкуп или сумму покупки на количество предметов в лоте. В среднюю цену входит каждый проданный предмет. Для этого общую сумму продаж делим на общее количество единиц. Медиана — середина отсортированных цен за штуку по сделкам.</p>
   <h3>Перепродажа</h3><p>Считаем выкуп всей выбранной пачки. После выкупа остаётся самый дешёвый из других лотов. Снижаем его цену за штуку на заданный шаг и ограничиваем результат медианой за доступные 24 часа. При сигнале снижения также учитываем более низкий ориентир.</p>
   <p>Из суммы продажи вычитаем комиссию с округлением вверх, дополнительные расходы и цену покупки. Доходность — доля прибыли от суммы выкупа. Предел выкупа показывает, сколько максимум можно заплатить за весь лот с учётом бюджета и обеих целей. При нулевых целях оставляем хотя бы 1 ₽ прибыли.</p>
