@@ -247,12 +247,14 @@ dialog::backdrop{background:#05080bb0;backdrop-filter:blur(4px)}
 .field{display:flex;flex-direction:column;gap:6px;color:var(--soft);font-size:12px}
 .field input,#configRegion{padding:9px 10px;border:1px solid #383e45;border-radius:8px;color:var(--text);background:var(--field);font-size:14px}
 .field select{padding:9px 10px;border:1px solid #383e45;border-radius:8px;color:var(--text);background:var(--field);font-size:14px;width:100%}
-.ladderControls{grid-template-columns:1.25fr 1fr .7fr;margin-bottom:4px}
+.ladderControls{grid-template-columns:1fr 1fr;margin-bottom:4px}
 .ladderSummary{margin:14px 0 4px!important;color:var(--text)!important;font-size:13px!important;line-height:1.5}
+.ladderNet,.ladderBest{margin:4px 0!important;color:var(--text)!important;font-size:12.5px!important;line-height:1.5}
+.ladderNet b,.ladderBest b{font-weight:600}
 .ladderTable td:first-child{width:72px}
 .ladderTable td small{color:var(--muted);font-size:10.5px;font-weight:400}
 .ladderTable tr.chosen{background:#242f21;color:var(--lime)}
-@media(max-width:620px){.ladderControls{grid-template-columns:1fr 1fr}.ladderControls .field:first-child{grid-column:1/-1}}
+@media(max-width:440px){.ladderControls{grid-template-columns:1fr}.ladderControls .field:first-child{grid-column:auto}}
 #configRegion{margin-top:10px}
 .sessionOnly{display:flex;align-items:center;gap:8px;margin-top:14px;cursor:pointer}
 .sessionOnly input{margin:0;accent-color:var(--lime)}
