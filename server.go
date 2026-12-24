@@ -186,7 +186,17 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 			}
 			return a.Key < b.Key
 		})
-		send(w, 200, map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "offers": offers})
+		catalog := make([]ArtifactRef, 0, len(items))
+		for _, item := range items {
+			catalog = append(catalog, ArtifactRef{ID: item.ID, Name: item.Name})
+		}
+		sort.Slice(catalog, func(i, j int) bool {
+			if catalog[i].Name != catalog[j].Name {
+				return catalog[i].Name < catalog[j].Name
+			}
+			return catalog[i].ID < catalog[j].ID
+		})
+		send(w, 200, map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "catalog": catalog, "offers": offers})
 	})
 	mux.HandleFunc("GET /api/item-offers", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
