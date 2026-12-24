@@ -5,6 +5,40 @@ import (
 	"testing"
 )
 
+func TestLocalSnapshotReadErrorDoesNotPauseRun(t *testing.T) {
+	a := testApp(t)
+	if _, err := a.db.db.Exec(`UPDATE snapshots SET body=? WHERE region='RU' AND item='y3nmw'`, []byte("corrupt")); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	slot := a.status["y3nmw"]
+	slot.busy = true
+	a.mu.Unlock()
+	requests := 0
+	a.src = mockSource(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(500)
+	})
+	a.work(task{ctx: a.fetchCtx, slot: slot, item: a.items["y3nmw"], cfg: a.cfg, fast: true})
+	if a.paused {
+		t.Fatal("single item read error paused the whole run")
+	}
+	if requests != 0 {
+		t.Fatalf("unreadable local snapshot still made %d requests", requests)
+	}
+	a.mu.RLock()
+	m := a.status["y3nmw"]
+	paused := a.paused
+	a.mu.RUnlock()
+	if m == nil || !m.fail || m.busy || len(m.rows) != 0 || paused {
+		t.Fatalf("bad item state after local read error: %+v paused=%v", m, paused)
+	}
+	st := a.state()
+	if st.Failed != 1 || st.Paused || st.Warning == "" || st.Active != 0 {
+		t.Fatalf("unexpected state after local read error: failed=%d paused=%v active=%d warning=%q", st.Failed, st.Paused, st.Active, st.Warning)
+	}
+}
+
 func TestOld429FailureIsNotAnItemFault(t *testing.T) {
 	a := testApp(t)
 	s := fixture(timestamp() - 2*hour)
