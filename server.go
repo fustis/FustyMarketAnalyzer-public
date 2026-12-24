@@ -160,6 +160,8 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		key := fmt.Sprintf("%s|%g|%d", region, fee, extra)
 		entry, err := a.artifactOfferCache.get(key, offersCacheTTL, func() ([]byte, error) {
 			now := timestamp()
+			tracking := a.artifactOfferTrackingActive()
+			recentSales := make(map[string]int64)
 			var offers []ArtifactOffer
 			err := a.db.all(region, func(s Snapshot) {
 				item, ok := items[s.ID]
@@ -167,6 +169,14 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 					return
 				}
 				offers = append(offers, buildArtifactOffersForItem(item, s, now)...)
+				if tracking {
+					for _, sale := range s.Sales {
+						if sale.Time < now-30*60 || sale.Time > now+120 || sale.Amount <= 0 || sale.Price <= 0 || sale.Variant == "" || sale.Variant == "?" {
+							continue
+						}
+						recentSales[offerSaleKey(s.ID, sale.Variant, sale.Amount, sale.Price)] = sale.Time
+					}
+				}
 			})
 			if err != nil {
 				return nil, fmt.Errorf("не удалось прочитать снимки артефактов")
@@ -197,7 +207,8 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 				}
 				return catalog[i].ID < catalog[j].ID
 			})
-			return json.Marshal(map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "catalog": catalog, "offers": offers})
+			gone := a.reconcileArtifactOffers(offers, recentSales, now)
+			return json.Marshal(map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "catalog": catalog, "offers": offers, "gone": gone})
 		})
 		if err != nil {
 			problem(w, 500, err.Error())
