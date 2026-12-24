@@ -5,10 +5,8 @@ import (
 	"sort"
 )
 
-const minItemOfferPrice = 50000
-
-// ItemOffer is one active non-artifact lot valued against liquid sales of the
-// same item, variant and pack size. The target is the same-point resale price.
+// ItemOffer is one active non-artifact lot valued against sales of the same
+// item, variant and pack size. The target is the same-point resale price.
 type ItemOffer struct {
 	Key         string      `json:"key"`
 	RowKey      string      `json:"row_key"`
@@ -30,13 +28,19 @@ type ItemOffer struct {
 	Target      OfferTarget `json:"target"`
 }
 
+type ItemRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Cat  string `json:"cat"`
+}
+
 type itemOfferGroup struct {
 	sales  []Sale
 	lots   []Lot
 	target OfferTarget
 }
 
-func buildItemOffersForItem(item Item, s Snapshot, cfg Config, now int64) []ItemOffer {
+func buildItemOffersForItem(item Item, s Snapshot, _ Config, now int64) []ItemOffer {
 	if item.Cat == "" || item.Cat == "artefact" || s.ID != item.ID {
 		return nil
 	}
@@ -48,45 +52,42 @@ func buildItemOffersForItem(item Item, s Snapshot, cfg Config, now int64) []Item
 	stale := s.Failure != "" || lotChecked == 0 || now-lotChecked > 20*60
 	groups := make(map[string]*itemOfferGroup)
 	for key, sales := range saleGroups(s.Sales) {
-		if ok, _, _ := liquidity(sales, cfg, now); !ok {
-			continue
-		}
 		p24 := partition(sales, now-day, now)
 		p7 := partition(sales, now-7*day, now)
 		st24, st7 := statistics(p24), statistics(p7)
 		target := OfferTarget{Sales24: st24.Count, Sales7: st7.Count}
 		switch {
-		case st24.Count > 0 && safePrice(st24.Median):
+		case st24.Count >= 3 && safePrice(st24.Median):
 			target.Median, target.Basis = st24.Median, "24ч"
-		case st7.Count > 0 && safePrice(st7.Median):
+		case st7.Count >= 3 && safePrice(st7.Median):
 			target.Median, target.Basis = st7.Median, "7д"
-		default:
-			continue
 		}
 		groups[key] = &itemOfferGroup{sales: sales, target: target}
-	}
-	if len(groups) == 0 {
-		return nil
 	}
 	for _, lot := range s.Lots {
 		if lot.End <= now || lot.Price <= 0 || lot.Amount <= 0 || lot.Variant == "?" {
 			continue
 		}
-		g := groups[bucket(lot.Variant, lot.Amount)]
+		key := bucket(lot.Variant, lot.Amount)
+		g := groups[key]
 		if g == nil {
-			continue
+			g = &itemOfferGroup{}
+			groups[key] = g
 		}
 		g.lots = append(g.lots, lot)
 		if g.target.Ask == 0 || lot.Unit() < g.target.Ask {
 			g.target.Ask = lot.Unit()
 		}
 	}
+	if len(groups) == 0 {
+		return nil
+	}
 	for _, g := range groups {
 		g.target.Offers = len(g.lots)
 	}
 	out := make([]ItemOffer, 0, len(s.Lots))
 	for i, lot := range s.Lots {
-		if lot.End <= now || lot.Price < minItemOfferPrice || lot.Amount <= 0 || lot.Variant == "?" {
+		if lot.End <= now || lot.Price <= 0 || lot.Amount <= 0 || lot.Variant == "?" {
 			continue
 		}
 		key := bucket(lot.Variant, lot.Amount)
