@@ -147,6 +147,47 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		ladder.Region = region
 		send(w, 200, ladder)
 	})
+	mux.HandleFunc("GET /api/artifact-offers", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.RLock()
+		items := make(map[string]Item)
+		for id, item := range a.items {
+			if item.Cat == "artefact" {
+				items[id] = item
+			}
+		}
+		region, fee, extra := a.cfg.Region, a.cfg.Fee, a.cfg.Extra
+		a.mu.RUnlock()
+		now := timestamp()
+		var offers []ArtifactOffer
+		err := a.db.all(region, func(s Snapshot) {
+			item, ok := items[s.ID]
+			if !ok {
+				return
+			}
+			offers = append(offers, buildArtifactOffersForItem(item, s, now)...)
+		})
+		if err != nil {
+			problem(w, 500, "не удалось прочитать снимки артефактов")
+			return
+		}
+		sort.SliceStable(offers, func(i, j int) bool {
+			a, b := offers[i], offers[j]
+			if a.ID != b.ID {
+				return a.ID < b.ID
+			}
+			if a.QualityRank != b.QualityRank {
+				return a.QualityRank < b.QualityRank
+			}
+			if a.Upgrade != b.Upgrade {
+				return a.Upgrade < b.Upgrade
+			}
+			if a.Price != b.Price {
+				return a.Price < b.Price
+			}
+			return a.Key < b.Key
+		})
+		send(w, 200, map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "offers": offers})
+	})
 	mux.HandleFunc("GET /api/series", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		span := map[string]int64{"1h": hour, "6h": 6 * hour, "24h": day, "7d": 7 * day, "30d": 30 * day}[q.Get("span")]
