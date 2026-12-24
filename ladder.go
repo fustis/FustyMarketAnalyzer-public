@@ -2,7 +2,10 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 type LadderLevel struct {
@@ -140,12 +143,16 @@ func buildArtifactLadder(item Item, s Snapshot, now int64) ArtifactLadder {
 // OfferTarget is the pooled market price of a quality/upgrade level used to
 // value one concrete active lot.
 type OfferTarget struct {
-	Median  float64 `json:"median"`
-	Basis   string  `json:"basis"`
-	Sales24 int     `json:"sales_24"`
-	Sales7  int     `json:"sales_7"`
-	Offers  int     `json:"offers"`
-	Ask     float64 `json:"ask"`
+	Median      float64 `json:"median"`
+	Pooled      float64 `json:"pooled,omitempty"`
+	Basis       string  `json:"basis"`
+	Source      string  `json:"source,omitempty"`
+	SourceSales int     `json:"source_sales,omitempty"`
+	Capped      bool    `json:"capped,omitempty"`
+	Sales24     int     `json:"sales_24"`
+	Sales7      int     `json:"sales_7"`
+	Offers      int     `json:"offers"`
+	Ask         float64 `json:"ask"`
 }
 
 type ArtifactRef struct {
@@ -170,6 +177,8 @@ type ArtifactOffer struct {
 	End           int64        `json:"end"`
 	Checked       int64        `json:"checked"`
 	Stale         bool         `json:"stale"`
+	Status        string       `json:"status,omitempty"`
+	GoneAt        int64        `json:"gone_at,omitempty"`
 	NativeAbove24 int          `json:"native_above_24"`
 	NativeAbove7  int          `json:"native_above_7"`
 	Native        *OfferTarget `json:"native,omitempty"`
@@ -177,14 +186,79 @@ type ArtifactOffer struct {
 	Up15          *OfferTarget `json:"up15,omitempty"`
 }
 
-func offerTarget(l LadderLevel) *OfferTarget {
-	if l.Sales24 > 0 && safePrice(l.Median24) {
-		return &OfferTarget{Median: l.Median24, Basis: "24ч", Sales24: l.Sales24, Sales7: l.Sales7, Offers: l.Offers, Ask: l.Ask}
+func quantile(prices []float64, q float64) float64 {
+	if len(prices) == 0 {
+		return 0
 	}
-	if l.Sales7 > 0 && safePrice(l.Median7) {
-		return &OfferTarget{Median: l.Median7, Basis: "7д", Sales24: l.Sales24, Sales7: l.Sales7, Offers: l.Offers, Ask: l.Ask}
+	values := append([]float64(nil), prices...)
+	sort.Float64s(values)
+	if q <= 0 {
+		return values[0]
 	}
-	return nil
+	if q >= 1 {
+		return values[len(values)-1]
+	}
+	pos := q * float64(len(values)-1)
+	lo := int(math.Floor(pos))
+	hi := lo + 1
+	if hi >= len(values) {
+		return values[lo]
+	}
+	return values[lo] + (values[hi]-values[lo])*(pos-float64(lo))
+}
+
+type rollPriceSample struct {
+	prices24, prices7 []float64
+}
+
+func artifactVariantAtUpgrade(v string, target int) string {
+	parts := strings.Split(v, "·")
+	for i, part := range parts {
+		p := strings.TrimSpace(part)
+		if len(p) > 1 && p[0] == '+' {
+			if _, err := strconv.Atoi(p[1:]); err == nil {
+				parts[i] = strings.Replace(part, p, "+"+strconv.Itoa(target), 1)
+				return strings.Join(parts, "·")
+			}
+		}
+	}
+	return ""
+}
+
+// buildOfferTarget values one concrete roll. When that roll has completed
+// sales it uses them; otherwise it falls back to a conservative lower
+// quantile of the pooled level and caps the price by the current cheapest ask.
+func buildOfferTarget(level LadderLevel, roll *rollPriceSample, lotUnit float64, native bool) *OfferTarget {
+	target := OfferTarget{Sales24: level.Sales24, Sales7: level.Sales7, Offers: level.Offers, Ask: level.Ask}
+	if roll != nil && (len(roll.prices24) > 0 || len(roll.prices7) > 0) {
+		if len(roll.prices24) > 0 {
+			target.Median = median(append([]float64(nil), roll.prices24...))
+			target.Basis, target.Source, target.SourceSales = "24ч", "набор", len(roll.prices24)
+		} else {
+			target.Median = median(append([]float64(nil), roll.prices7...))
+			target.Basis, target.Source, target.SourceSales = "7д", "набор", len(roll.prices7)
+		}
+	} else if level.Sales24 > 0 && safePrice(level.Median24) {
+		target.Pooled = level.Median24
+		target.Median = quantile(level.prices24, 0.30)
+		if !safePrice(target.Median) {
+			target.Median = level.Median24
+		}
+		target.Basis, target.Source, target.SourceSales = "24ч", "рынок", level.Sales24
+	} else if level.Sales7 > 0 && safePrice(level.Median7) {
+		target.Pooled = level.Median7
+		target.Median = quantile(level.prices7, 0.30)
+		if !safePrice(target.Median) {
+			target.Median = level.Median7
+		}
+		target.Basis, target.Source, target.SourceSales = "7д", "рынок", level.Sales7
+	} else {
+		return nil
+	}
+	if level.Ask > 0 && level.Ask < target.Median-1e-9 && (!native || level.Ask < lotUnit-1e-9) {
+		target.Median, target.Source, target.SourceSales, target.Capped = level.Ask, "выкуп", level.Offers, true
+	}
+	return &target
 }
 
 // buildArtifactOffersForItem values every active lot of one artifact using
@@ -205,6 +279,24 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 	for _, l := range ladder.Levels {
 		by[[2]int{l.QualityRank, l.Upgrade}] = l
 	}
+	rolls := make(map[string]*rollPriceSample)
+	for _, sale := range s.Sales {
+		if sale.Variant == "" || sale.Variant == "?" || sale.Amount <= 0 || sale.Price <= 0 || sale.Time < now-7*day {
+			continue
+		}
+		if rank, q := artifactQuality(sale.Variant); q == "" || rank < 0 || rank >= len(artifactQualityNames) {
+			continue
+		}
+		r := rolls[sale.Variant]
+		if r == nil {
+			r = &rollPriceSample{}
+			rolls[sale.Variant] = r
+		}
+		if sale.Time >= now-day {
+			r.prices24 = append(r.prices24, sale.Unit())
+		}
+		r.prices7 = append(r.prices7, sale.Unit())
+	}
 	out := make([]ArtifactOffer, 0, len(s.Lots))
 	for i, lot := range s.Lots {
 		if lot.End <= now || lot.Price <= 0 || lot.Amount <= 0 || lot.Variant == "" || lot.Variant == "?" {
@@ -220,9 +312,9 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 		}
 		var native, up10, up15 *OfferTarget
 		above24, above7 := 0, 0
+		unit := lot.Unit()
 		if l, ok := by[[2]int{rank, upgrade}]; ok {
-			native = offerTarget(l)
-			unit := lot.Unit()
+			native = buildOfferTarget(l, rolls[lot.Variant], unit, true)
 			for _, price := range l.prices24 {
 				if price >= unit-1e-9 {
 					above24++
@@ -236,12 +328,12 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 		}
 		if upgrade < 10 {
 			if l, ok := by[[2]int{rank, 10}]; ok {
-				up10 = offerTarget(l)
+				up10 = buildOfferTarget(l, rolls[artifactVariantAtUpgrade(lot.Variant, 10)], unit, false)
 			}
 		}
 		if upgrade < 15 {
 			if l, ok := by[[2]int{rank, 15}]; ok {
-				up15 = offerTarget(l)
+				up15 = buildOfferTarget(l, rolls[artifactVariantAtUpgrade(lot.Variant, 15)], unit, false)
 			}
 		}
 		out = append(out, ArtifactOffer{
