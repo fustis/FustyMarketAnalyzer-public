@@ -566,8 +566,11 @@ func (a *App) work(t task) {
 	if e := a.db.update(t.cfg.Region, s, events); e != nil {
 		a.warning = "Ошибка записи базы. Проверьте свободное место."
 		a.setPaused(true)
-	} else if err == nil || newMeta.skip {
-		a.completed++
+	} else {
+		a.dropOffersCache()
+		if err == nil || newMeta.skip {
+			a.completed++
+		}
 	}
 	a.status[t.item.ID] = newMeta
 	if fetchedNewest > a.newestSale {

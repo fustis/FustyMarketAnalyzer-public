@@ -15,7 +15,7 @@ import (
 
 const (
 	jsonGzipMinSize = 1024
-	offersCacheTTL  = 30 * time.Second
+	offersCacheTTL  = 5 * time.Second
 )
 
 type cachedResponse struct {

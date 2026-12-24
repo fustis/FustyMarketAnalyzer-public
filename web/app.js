@@ -167,7 +167,9 @@ async function loadItemOffers(force=false,auto=false){
   const got=await askOffer('item-offers',prev?itemOfferEtag:'');
   if(got.same){
    itemOfferLoadedAt=S.Now||itemOfferLoadedAt;shouldRender=!auto;
-   if(auto&&$('#itemOfferFreshInfo'))$('#itemOfferFreshInfo').innerHTML=freshInfoText(itemOfferLoadedAt,itemOfferDiffReady,itemOfferNew);
+   if(prevKeys){itemOfferNew=0;itemOfferDiffReady=true;if(!auto)toast(`Новых предметов нет (всего ${prev.length})`);}
+   const info=freshInfoText(itemOfferLoadedAt,itemOfferDiffReady,itemOfferNew);
+   if($('#itemOfferFreshInfo'))$('#itemOfferFreshInfo').innerHTML=info;
    return;
   }
   const res=got.data;itemOfferEtag=got.etag||'';
@@ -178,7 +180,8 @@ async function loadItemOffers(force=false,auto=false){
    itemOfferNew=added;itemOfferDiffReady=true;
    if(!auto)toast(added>0?`Новых предметов: +${added} (всего ${rows.length})`:`Новых предметов нет (всего ${rows.length})`);
   }else{itemOfferNew=0;itemOfferDiffReady=false;}
-  itemOfferMeta=res;itemOfferRows=rows;itemOfferLoadedAt=Number(res.now)||S.Now||0;itemOfferSig=sig;
+  const fetchedNow=Number(res.now)||S.Now||0;
+  itemOfferMeta=res;itemOfferRows=rows;itemOfferLoadedAt=(!changed&&prev)?(S.Now||fetchedNow):fetchedNow;itemOfferSig=sig;
   shouldRender=!auto||changed||!prev;
   if(auto&&!changed&&$('#itemOfferFreshInfo'))$('#itemOfferFreshInfo').innerHTML=freshInfoText(itemOfferLoadedAt,itemOfferDiffReady,itemOfferNew);
  }catch(e){itemOfferError=e.message||'Ошибка загрузки';shouldRender=!auto;}
@@ -219,7 +222,9 @@ async function loadArtifactOffers(force=false,auto=false){
   const got=await askOffer('artifact-offers',prev?offerEtag:'');
   if(got.same){
    offerLoadedAt=S.Now||offerLoadedAt;shouldRender=!auto;
-   if(auto&&$('#offerFreshInfo'))$('#offerFreshInfo').innerHTML=freshInfoText(offerLoadedAt,offerDiffReady,offerNew);
+   if(prevKeys){offerNew=0;offerDiffReady=true;if(!auto)toast(`Новых лотов артов нет (всего ${prev.length})`);}
+   const info=freshInfoText(offerLoadedAt,offerDiffReady,offerNew);
+   if($('#offerFreshInfo'))$('#offerFreshInfo').innerHTML=info;
    return;
   }
   const res=got.data;offerEtag=got.etag||'';
@@ -230,7 +235,8 @@ async function loadArtifactOffers(force=false,auto=false){
    offerNew=added;offerDiffReady=true;
    if(!auto)toast(added>0?`Новых лотов артов: +${added} (всего ${rows.length})`:`Новых лотов артов нет (всего ${rows.length})`);
   }else{offerNew=0;offerDiffReady=false;}
-  offerMeta=res;offerRows=rows;offerLoadedAt=Number(res.now)||S.Now||0;offerSig=sig;
+  const fetchedNow=Number(res.now)||S.Now||0;
+  offerMeta=res;offerRows=rows;offerLoadedAt=(!changed&&prev)?(S.Now||fetchedNow):fetchedNow;offerSig=sig;
   shouldRender=!auto||changed||!prev;
   if(auto&&!changed&&$('#offerFreshInfo'))$('#offerFreshInfo').innerHTML=freshInfoText(offerLoadedAt,offerDiffReady,offerNew);
  }catch(e){offerError=e.message||'Ошибка загрузки';shouldRender=!auto;}
