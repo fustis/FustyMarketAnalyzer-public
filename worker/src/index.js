@@ -247,6 +247,7 @@ function watchKey(env) {
 async function readWatchlistOptional(env) {
   try {
     const res = await fetchDataFile(env, "watchlist.json");
+    if (res.status === 404) return [];
     if (!res.ok) return null;
     const data = await res.json();
     const list = Array.isArray(data) ? data : (data && Array.isArray(data.favorites) ? data.favorites : null);
@@ -303,7 +304,8 @@ async function handleMiniAppWatch(request, env) {
   if (!/^[A-Za-z0-9_-]{1,60}$/.test(id)) return json({ error: "bad id" }, 400);
   if (typeof body.on !== "boolean") return json({ error: "bad action" }, 400);
   try {
-    const ids = await readWatchlist(env);
+    const ids = await readWatchlistOptional(env);
+    if (ids === null) return json({ ok: false, error: "watchlist unavailable" }, 502);
     const pos = ids.indexOf(id);
     if (body.on && pos < 0) {
       ids.push(id);
@@ -499,18 +501,6 @@ function b64decode(text) {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new TextDecoder().decode(bytes);
-}
-
-async function readWatchlist(env) {
-  try {
-    const res = await fetchDataFile(env, "watchlist.json");
-    if (!res.ok) return [];
-    const data = await res.json();
-    const list = Array.isArray(data) ? data : (data && Array.isArray(data.favorites) ? data.favorites : []);
-    return list.filter((x) => typeof x === "string" && /^[A-Za-z0-9_-]{1,60}$/.test(x));
-  } catch {
-    return [];
-  }
 }
 
 async function writeWatchlist(env, ids) {
@@ -830,19 +820,23 @@ async function handleTelegram(request, env) {
             if (!id) {
               reply = "Предмет не найден в текущем списке ликвидных. Укажи точное название или ID.";
             } else {
-              const ids = await readWatchlist(env);
-              if (command === "watch") {
-                if (!ids.includes(id)) ids.push(id);
-                if (ids.length > 200) ids.length = 200;
+              const ids = await readWatchlistOptional(env);
+              if (ids === null) {
+                reply = "Не удалось прочитать список избранного. Попробуй позже.";
               } else {
-                const pos = ids.indexOf(id);
-                if (pos >= 0) ids.splice(pos, 1);
+                if (command === "watch") {
+                  if (!ids.includes(id)) ids.push(id);
+                  if (ids.length > 200) ids.length = 200;
+                } else {
+                  const pos = ids.indexOf(id);
+                  if (pos >= 0) ids.splice(pos, 1);
+                }
+                await writeWatchlist(env, ids);
+                const name = target ? displayName(target) : escapeHtml(id);
+                reply = command === "watch"
+                  ? `Добавлено в избранное: ${name} (ID <code>${escapeHtml(id)}</code>). Следующий сбор проверит его в первую очередь.`
+                  : `Убрано из избранного: ${name} (ID <code>${escapeHtml(id)}</code>).`;
               }
-              await writeWatchlist(env, ids);
-              const name = target ? displayName(target) : escapeHtml(id);
-              reply = command === "watch"
-                ? `Добавлено в избранное: ${name} (ID <code>${escapeHtml(id)}</code>). Следующий сбор проверит его в первую очередь.`
-                : `Убрано из избранного: ${name} (ID <code>${escapeHtml(id)}</code>).`;
             }
           }
         }

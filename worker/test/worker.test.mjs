@@ -84,6 +84,7 @@ function mockFetch(state) {
       return new Response("not found", { status: 404 });
     }
     if (u.startsWith("https://api.github.com/repos/") && u.includes("/contents/watchlist.json")) {
+      if (state.watchlistError) return new Response("boom", { status: 500 });
       if (method === "PUT") {
         const body = JSON.parse(init.body);
         const decoded = Buffer.from(body.content, "base64").toString("utf8");
@@ -537,6 +538,14 @@ test("/api/miniapp/watch updates the owner watchlist with valid auth", async () 
 
   assert.equal((await post({ id: "bad id!", on: true })).status, 400);
   assert.equal((await post({ id: "m22k", on: "yes" })).status, 400);
+
+  // A failed watchlist read must not overwrite saved favorites with an empty list.
+  await post({ id: "m22k", on: true });
+  state.watchlistError = true;
+  const failed = await post({ id: "m22k", on: false });
+  assert.equal(failed.status, 502);
+  assert.deepEqual(state.watchlist, ["m22k"]);
+  state.watchlistError = false;
 });
 
 test("/start and /app include a Mini App button", async () => {

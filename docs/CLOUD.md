@@ -133,7 +133,7 @@ curl -sS "https://api.telegram.org/bot<TOKEN>/setWebhook" \
 - страница не показывает данные, пока `GET /api/miniapp/session` с заголовком `X-Telegram-Init-Data` не подтвердит пользователя; вне Telegram показывается экран «Нужна авторизация Telegram»;
 - Worker проверяет подпись `initData` ключом бота (HMAC-SHA256 от `WebAppData`), срок `auth_date` (не старше 24 ч и не из будущего), наличие `user.id`;
 - если `TELEGRAM_ALLOWED_CHAT_ID`/`TELEGRAM_ALLOWED_USER_ID` не задан или не совпадает с `user.id`, доступ запрещён (fail-closed): 503 `not_configured` или 403 `forbidden`; без заголовка/с битой подписью — 401;
-- та же проверка выполняется для `GET /api/miniapp/data` и `POST /api/miniapp/watch` (`id`, `on`); бот по-прежнему отвечает только владельцу.
+- та же проверка выполняется для `GET /api/miniapp/data` и `POST /api/miniapp/watch` (`id`, `on`; при ошибке чтения `watchlist.json` возвращается 502 и список не перезаписывается пустым); избранное в данных Mini App читается из актуального `watchlist.json` (мемо 15 с), поэтому переключатель не откатывается после обновления; бот по-прежнему отвечает только владельцу.
 
 ## 4. Синхронизация приложения на ПК
 
