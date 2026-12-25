@@ -50,10 +50,17 @@ func buildItemOffersForItem(item Item, s Snapshot, _ Config, now int64) []ItemOf
 		checked = s.Checked
 	}
 	stale := s.Failure != "" || lotChecked == 0 || now-lotChecked > 20*60
+	gift := isTrackedGift(item.ID)
 	groups := make(map[string]*itemOfferGroup)
-	for key, sales := range saleGroups(s.Sales) {
-		p24 := partition(sales, now-day, now)
-		p7 := partition(sales, now-7*day, now)
+	if gift {
+		valid := make([]Sale, 0, len(s.Sales))
+		for _, x := range s.Sales {
+			if x.Variant != "?" && x.Amount > 0 && x.Price > 0 {
+				valid = append(valid, x)
+			}
+		}
+		p24 := partition(valid, now-day, now)
+		p7 := partition(valid, now-7*day, now)
 		st24, st7 := statistics(p24), statistics(p7)
 		target := OfferTarget{Sales24: st24.Count, Sales7: st7.Count}
 		switch {
@@ -62,13 +69,30 @@ func buildItemOffersForItem(item Item, s Snapshot, _ Config, now int64) []ItemOf
 		case st7.Count >= 3 && safePrice(st7.Median):
 			target.Median, target.Basis = st7.Median, "7д"
 		}
-		groups[key] = &itemOfferGroup{sales: sales, target: target}
+		groups[""] = &itemOfferGroup{sales: valid, target: target}
+	} else {
+		for key, sales := range saleGroups(s.Sales) {
+			p24 := partition(sales, now-day, now)
+			p7 := partition(sales, now-7*day, now)
+			st24, st7 := statistics(p24), statistics(p7)
+			target := OfferTarget{Sales24: st24.Count, Sales7: st7.Count}
+			switch {
+			case st24.Count >= 3 && safePrice(st24.Median):
+				target.Median, target.Basis = st24.Median, "24ч"
+			case st7.Count >= 3 && safePrice(st7.Median):
+				target.Median, target.Basis = st7.Median, "7д"
+			}
+			groups[key] = &itemOfferGroup{sales: sales, target: target}
+		}
 	}
 	for _, lot := range s.Lots {
 		if lot.End <= now || lot.Price <= 0 || lot.Amount <= 0 || lot.Variant == "?" {
 			continue
 		}
 		key := bucket(lot.Variant, lot.Amount)
+		if gift {
+			key = ""
+		}
 		g := groups[key]
 		if g == nil {
 			g = &itemOfferGroup{}
@@ -91,6 +115,9 @@ func buildItemOffersForItem(item Item, s Snapshot, _ Config, now int64) []ItemOf
 			continue
 		}
 		key := bucket(lot.Variant, lot.Amount)
+		if gift {
+			key = ""
+		}
 		g := groups[key]
 		if g == nil || len(g.lots) == 0 {
 			continue
