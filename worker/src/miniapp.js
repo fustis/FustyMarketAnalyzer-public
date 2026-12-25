@@ -87,6 +87,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .mainNav button.active:after{content:'';position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--lime)}
 .navBadge{font-size:10.5px;font-weight:600;background:#2b3b22;color:var(--lime);border-radius:6px;padding:1px 6px}
 .navBadge:empty{display:none}
+@media(max-width:520px){.mainNav{gap:13px}.mainNav button .icon{display:none}}
+
 /* cards and common */
 .card{background:var(--layer);border:1px solid var(--line);border-radius:16px;min-width:0}
 .segments{display:inline-flex;gap:2px;background:var(--field);border-radius:9px;padding:3px;white-space:nowrap}
@@ -927,6 +929,22 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     var listScroll = 0;
     var oldList = document.getElementById('mList');
     if (oldList) listScroll = oldList.scrollTop;
+    var active = document.activeElement;
+    var activeId = active && active.id ? active.id : '';
+    var selStart = null, selEnd = null;
+    try {
+      if (activeId && typeof active.selectionStart === 'number') {
+        selStart = active.selectionStart;
+        selEnd = active.selectionEnd;
+      }
+    } catch (e) {}
+    var sheetEl = document.getElementById('sheet');
+    var sheetWasOpen = !sheetEl.hidden;
+    var sheetScroll = 0;
+    if (sheetWasOpen) {
+      var oldSheetBody = document.getElementById('sheetBody');
+      if (oldSheetBody) sheetScroll = oldSheetBody.scrollTop;
+    }
     if (state.view === 'market') viewEl.innerHTML = renderMarket();
     else if (state.view === 'flip') viewEl.innerHTML = flipPage();
     else if (state.view === 'artifacts') viewEl.innerHTML = artifactsPage();
@@ -934,7 +952,20 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     var newList = document.getElementById('mList');
     if (newList && listScroll) newList.scrollTop = listScroll;
     markSelected();
-    if (!document.getElementById('sheet').hidden) renderSheet();
+    if (sheetWasOpen) {
+      renderSheet();
+      var newSheetBody = document.getElementById('sheetBody');
+      if (newSheetBody && sheetScroll) newSheetBody.scrollTop = sheetScroll;
+    }
+    if (activeId) {
+      var again = document.getElementById(activeId);
+      if (again && typeof again.focus === 'function') {
+        try {
+          again.focus();
+          if (selStart !== null && typeof again.setSelectionRange === 'function') again.setSelectionRange(selStart, selEnd);
+        } catch (e) {}
+      }
+    }
     updateAge();
   }
   function markSelected() {
