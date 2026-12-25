@@ -25,3 +25,15 @@ func TestArtifactQualityLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogIncludesLargeAndHugeGifts(t *testing.T) {
+	for _, region := range []string{"RU", "EU"} {
+		_, byID := catalog(region)
+		for id, name := range map[string]string{"465r": "Большой подарок", "j0gv7": "Огромный подарок"} {
+			it, ok := byID[id]
+			if !ok || it.Name != name || it.Cat != "misc" || !isTrackedGift(id) {
+				t.Fatalf("%s: gift %s = %+v, ok=%v", region, id, it, ok)
+			}
+		}
+	}
+}
