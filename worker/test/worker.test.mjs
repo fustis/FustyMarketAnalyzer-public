@@ -518,12 +518,22 @@ test("/api/miniapp/watch updates the owner watchlist with valid auth", async () 
   assert.deepEqual(added.favorites, ["m22k"]);
   assert.deepEqual(state.watchlist, ["m22k"]);
 
+  const dataRes = await worker.fetch(new Request("https://bot.example/api/miniapp/data", {
+    headers: { "X-Telegram-Init-Data": init },
+  }), env);
+  const data = await dataRes.json();
+  assert.deepEqual(data.config.favorites, ["m22k"]);
+
   const again = await post({ id: "m22k", on: true });
   assert.deepEqual((await again.json()).favorites, ["m22k"]);
 
   const remove = await post({ id: "m22k", on: false });
   assert.deepEqual((await remove.json()).favorites, []);
   assert.deepEqual(state.watchlist, []);
+  const afterRes = await worker.fetch(new Request("https://bot.example/api/miniapp/data", {
+    headers: { "X-Telegram-Init-Data": init },
+  }), env);
+  assert.deepEqual((await afterRes.json()).config.favorites, []);
 
   assert.equal((await post({ id: "bad id!", on: true })).status, 400);
   assert.equal((await post({ id: "m22k", on: "yes" })).status, 400);

@@ -9,9 +9,12 @@ const PUSHED_KEY = "latest_pushed";
 const LAPTOP_FRESH_SECONDS = 180;
 const LATEST_MEMO_MS = 5000;
 let latestMemo = { key: "", at: 0, value: null };
+let watchMemo = { key: "", at: 0, value: null };
+const WATCH_MEMO_MS = 15000;
 
 export function resetCaches() {
   latestMemo = { key: "", at: 0, value: null };
+  watchMemo = { key: "", at: 0, value: null };
 }
 
 function validLatest(data) {
@@ -237,18 +240,48 @@ function slimItem(item) {
   return out;
 }
 
+function watchKey(env) {
+  return `${env.GITHUB_DATA_REPO || ""}|${env.GITHUB_DATA_BRANCH || ""}`;
+}
+
+async function readWatchlistOptional(env) {
+  try {
+    const res = await fetchDataFile(env, "watchlist.json");
+    if (!res.ok) return null;
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : (data && Array.isArray(data.favorites) ? data.favorites : null);
+    if (!list) return null;
+    return list.filter((x) => typeof x === "string" && /^[A-Za-z0-9_-]{1,60}$/.test(x));
+  } catch {
+    return null;
+  }
+}
+
+async function currentWatchlist(env) {
+  const key = watchKey(env);
+  const now = Date.now();
+  if (watchMemo.value && watchMemo.key === key && now - watchMemo.at < WATCH_MEMO_MS) {
+    return watchMemo.value;
+  }
+  const ids = await readWatchlistOptional(env);
+  if (ids === null) return watchMemo.key === key && watchMemo.value ? watchMemo.value : [];
+  watchMemo = { key, at: now, value: ids };
+  return ids;
+}
+
 async function handleMiniAppData(request, env) {
   const auth = await requireMiniAppAuth(request, env);
   if (auth.response) return auth.response;
   try {
     const latest = await getLatest(env);
+    const favorites = await currentWatchlist(env);
     return json({
       ok: true,
       server_time: Math.floor(Date.now() / 1000),
       region: latest.region || "RU",
       generated_at: latest.generated_at || 0,
       summary: latest.summary || {},
-      config: latest.config || {},
+      config: { ...(latest.config || {}), favorites },
       items: (latest.items || []).map(slimItem),
     });
   } catch {
@@ -279,6 +312,7 @@ async function handleMiniAppWatch(request, env) {
     if (!body.on && pos >= 0) ids.splice(pos, 1);
     await writeWatchlist(env, ids);
     resetCaches();
+    watchMemo = { key: watchKey(env), at: Date.now(), value: ids };
     return json({ ok: true, favorites: ids });
   } catch (err) {
     console.error("miniapp watch failed", String(err?.message || "unknown").replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot<token>"));
