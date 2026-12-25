@@ -88,6 +88,9 @@ func TestTransient429KeepsLiquidRows(t *testing.T) {
 
 func TestDiscoveryGetsMostTasks(t *testing.T) {
 	a := testApp(t)
+	// New tracked gifts are hot-prioritized; park them to test discovery share.
+	a.status["465r"].busy = true
+	a.status["j0gv7"].busy = true
 	fresh, refresh := 0, 0
 	for i := range 8 {
 		tsk, ok := a.take()
@@ -159,6 +162,8 @@ func TestCheckedHotQueueGetsPriorityOverColdRechecks(t *testing.T) {
 		m.verified = true
 		m.due = 0
 	}
+	a.status["465r"].busy = true
+	a.status["j0gv7"].busy = true
 	hot, cold := 0, 0
 	for i := 0; i < 16; i++ {
 		tsk, ok := a.take()
