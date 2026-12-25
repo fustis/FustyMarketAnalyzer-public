@@ -126,3 +126,36 @@ func TestItemOfferIgnoresTinySampleOutlier(t *testing.T) {
 		t.Fatalf("single-sale outlier must not become a price target: %+v", offers)
 	}
 }
+
+func TestGiftMedianPooledByUnitAcrossPacks(t *testing.T) {
+	now := int64(1800000000)
+	item := Item{ID: "j0gv7", Name: "Огромный подарок", Cat: "misc"}
+	sales := []Sale{}
+	for i := 0; i < 10; i++ {
+		sales = append(sales,
+			Sale{Time: now - 300 - int64(i)*120, Amount: 1, Price: 10000},
+			Sale{Time: now - 400 - int64(i)*120, Amount: 10, Price: 115000},
+			Sale{Time: now - 500 - int64(i)*120, Amount: 100, Price: 1200000},
+		)
+	}
+	sales = append(sales, Sale{Time: now - 60, Amount: 8, Price: 112000})
+	s := Snapshot{ID: item.ID, LotChecked: now - 30, Sales: sales, Lots: []Lot{
+		{Start: now - 20, End: now + 1000, Amount: 8, Price: 93600},
+		{Start: now - 10, End: now + 2000, Amount: 1, Price: 11400},
+	}}
+	offers := buildItemOffersForItem(item, s, defaults(), now)
+	if len(offers) != 2 {
+		t.Fatalf("offers = %d, want 2", len(offers))
+	}
+	for _, o := range offers {
+		if o.Target.Median != 11500 || o.Target.Basis != "24ч" || o.Target.Sales24 != 31 || o.Target.Offers != 2 || o.Target.Ask != 11400 {
+			t.Fatalf("gift target must use pooled unit median: %+v", o)
+		}
+		if o.RowKey != item.ID {
+			t.Fatalf("gift row key = %q, want %q", o.RowKey, item.ID)
+		}
+	}
+	if offers[0].Above24 != 11 || offers[1].Above24 != 21 {
+		t.Fatalf("gift above counts = %d/%d, want 11/21", offers[0].Above24, offers[1].Above24)
+	}
+}
