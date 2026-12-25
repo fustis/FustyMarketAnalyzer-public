@@ -41,6 +41,17 @@ func realm(region string) string {
 
 var safeID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,60}$`)
 var priority = strings.Fields("y3nmw 4q7pl 9dk7y l0og1 qjqw9 wjlrd knp93 j0w96 7l127 401j 9mmq 1rl71 z7pn 9d3gy prl2 5n51 964ow 96mj0 gyq5 y5w3 jkq7")
+
+// Auctionable event items missing from the public catalogue snapshot.
+var extraCatalog = []Item{
+	{ID: "465r", Name: "Большой подарок", Cat: "misc", Icon: "/icons/misc/465r.png", State: "NONE"},
+	{ID: "j0gv7", Name: "Огромный подарок", Cat: "misc", Icon: "/icons/misc/j0gv7.png", State: "NONE"},
+}
+
+var trackedGiftIDs = map[string]bool{"465r": true, "j0gv7": true}
+
+func isTrackedGift(id string) bool { return trackedGiftIDs[id] }
+
 var priorityCats = []string{"weapon_modules", "artefact", "weapon", "armor", "attachment", "containers", "backpacks", "device", "bullet", "supply", "medicine", "misc", "other", "grenade"}
 
 func catalog(region string) ([]Item, map[string]Item) {
@@ -52,6 +63,7 @@ func catalog(region string) ([]Item, map[string]Item) {
 	if err = json.Unmarshal(b, &all); err != nil {
 		panic(err)
 	}
+	all = append(all, extraCatalog...)
 	dict := map[string]Item{}
 	// Personal-on-receipt items cannot be offered on the auction.
 	var pool []Item
