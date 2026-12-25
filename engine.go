@@ -270,7 +270,7 @@ func (a *App) take() (task, bool) {
 			}
 			continue
 		}
-		if len(m.rows) == 0 {
+		if len(m.rows) == 0 && !isTrackedGift(it.ID) {
 			if !m.verified && !m.fail && (fresh == nil || m.due < a.status[fresh.ID].due) {
 				fresh = it
 			}
@@ -284,6 +284,9 @@ func (a *App) take() (task, bool) {
 				value += 600
 			} else if slices.Contains(a.cfg.Favorites, it.ID) {
 				value += 200
+			}
+			if isTrackedGift(it.ID) {
+				value += 600
 			}
 			if value > best {
 				best = value
@@ -425,15 +428,16 @@ func (a *App) work(t task) {
 	var lots []Lot
 	var fetchedNewest, fetchedNewestLot int64
 	now := timestamp()
+	gift := isTrackedGift(t.item.ID)
 	// When history is already fresh, priority items can receive a lot-only update.
-	skipHistory := old.Checked > 0 && now-old.Checked < 55 && qualified(old.Sales, t.cfg, now) && old.Failure == ""
+	skipHistory := old.Checked > 0 && now-old.Checked < 55 && (qualified(old.Sales, t.cfg, now) || gift) && old.Failure == ""
 	if !skipHistory {
 		s, sales, err = a.src.readHistory(t.ctx, t.cfg.Region, t.item, s, t.cfg, t.fast || t.selected)
 		if err == nil && len(s.Sales) > 0 {
 			fetchedNewest = s.Sales[0].Time
 		}
 	}
-	if err == nil && qualified(s.Sales, t.cfg, timestamp()) && t.ctx.Err() == nil {
+	if err == nil && (qualified(s.Sales, t.cfg, timestamp()) || gift) && t.ctx.Err() == nil {
 		s, lots, err = a.src.readLots(t.ctx, t.cfg.Region, t.item, s)
 		if err == nil {
 			for _, l := range s.Lots {
@@ -514,7 +518,7 @@ func (a *App) work(t task) {
 		if !a.paused && now-a.lastError > 60 {
 			a.warning = ""
 		}
-		if !qualified(s.Sales, a.cfg, now) {
+		if !qualified(s.Sales, a.cfg, now) && !gift {
 			// A quiet hour must not erase the existing chart. Never store price
 			// history for items that have never passed the activity test.
 			if s.LastLiquid == 0 && old.LotChecked > 0 {
@@ -542,6 +546,9 @@ func (a *App) work(t task) {
 			// re-reading every active item eight times too often. The open
 			// item and favorites are still refreshed much faster.
 			interval := int64(600)
+			if gift {
+				interval = 180
+			}
 			if t.fast {
 				interval = 180
 			}
@@ -559,7 +566,7 @@ func (a *App) work(t task) {
 	if err == nil && len(newMeta.rows) > 0 {
 		s.LastLiquid = now
 	}
-	if err == nil && len(newMeta.rows) == 0 && s.LotChecked > 0 {
+	if err == nil && len(newMeta.rows) == 0 && s.LotChecked > 0 && !gift {
 		s.Next = now + 1800
 		newMeta.due = s.Next
 	}
