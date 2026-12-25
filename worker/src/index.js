@@ -1,4 +1,5 @@
 import { MINIAPP_HTML } from "./miniapp.js";
+import { ONEST_RU_B64, ONEST_B64 } from "./fonts.js";
 
 const GH_API = "https://api.github.com";
 const DEFAULT_API = "https://api.telegram.org";
@@ -29,12 +30,26 @@ export default {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
-          "Content-Security-Policy": "default-src 'self' https://telegram.org; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+          "Content-Security-Policy": "default-src 'self' https://telegram.org; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'",
         },
       });
     }
+    if (url.pathname === "/onest-ru.woff2" && request.method === "GET") {
+      return fontResponse("ru", ONEST_RU_B64);
+    }
+    if (url.pathname === "/onest.woff2" && request.method === "GET") {
+      return fontResponse("latin", ONEST_B64);
+    }
+    if (url.pathname === "/api/miniapp/session" && request.method === "GET") {
+      return handleMiniAppSession(request, env);
+    }
     if (url.pathname === "/api/miniapp/data" && request.method === "GET") {
       return handleMiniAppData(request, env);
+    }
+    if (url.pathname === "/api/miniapp/watch" && request.method === "POST") {
+      return handleMiniAppWatch(request, env);
     }
     if (url.pathname === "/telegram" && request.method === "POST") {
       return handleTelegram(request, env);
@@ -141,61 +156,90 @@ async function hmacSha256(key, data) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, dataBytes));
 }
 
-async function validateMiniAppInitData(initData, env, nowSec = Math.floor(Date.now() / 1000)) {
+// Telegram WebApp initData is signed with HMAC-SHA256(bot token). Access fails
+// closed: without a configured owner id even a valid Telegram launch is denied.
+async function verifyInitData(initData, env, nowSec = Math.floor(Date.now() / 1000)) {
   const token = env.TELEGRAM_BOT_TOKEN || "";
-  if (!token || !initData || typeof initData !== "string") return null;
+  const allowed = String(env.TELEGRAM_ALLOWED_CHAT_ID || env.TELEGRAM_ALLOWED_USER_ID || "").trim();
+  if (!token || !allowed) return { ok: false, reason: "not_configured" };
+  if (!initData || typeof initData !== "string" || initData.length > 8192) {
+    return { ok: false, reason: "missing" };
+  }
   let params;
   try {
     params = new URLSearchParams(initData);
   } catch {
-    return null;
+    return { ok: false, reason: "invalid" };
   }
   const hash = params.get("hash") || "";
-  if (!/^[0-9a-fA-F]{64}$/.test(hash)) return null;
+  if (!/^[0-9a-fA-F]{64}$/.test(hash)) return { ok: false, reason: "invalid" };
   params.delete("hash");
   const pairs = [...params.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const dataCheckString = pairs.map(([k, v]) => `${k}=${v}`).join("\n");
   const secret = await hmacSha256("WebAppData", token);
   const expected = bytesToHex(await hmacSha256(secret, dataCheckString));
-  if (!timingSafeEqual(expected, hash.toLowerCase())) return null;
+  if (!timingSafeEqual(expected, hash.toLowerCase())) return { ok: false, reason: "invalid" };
   const authDate = Number(params.get("auth_date"));
-  if (!Number.isFinite(authDate) || Math.abs(nowSec - authDate) > 24 * 60 * 60) return null;
+  if (!Number.isFinite(authDate)) return { ok: false, reason: "invalid" };
+  const age = nowSec - authDate;
+  if (age > 24 * 60 * 60 || age < -5 * 60) return { ok: false, reason: "expired" };
   let user;
   try {
     user = JSON.parse(params.get("user") || "null");
   } catch {
-    return null;
+    return { ok: false, reason: "invalid" };
   }
-  if (!user || user.id == null) return null;
-  const allowed = String(env.TELEGRAM_ALLOWED_CHAT_ID || env.TELEGRAM_ALLOWED_USER_ID || "").trim();
-  if (allowed && String(user.id) !== allowed) return null;
-  return user;
+  if (!user || user.id == null) return { ok: false, reason: "invalid" };
+  if (String(user.id) !== allowed) return { ok: false, reason: "forbidden" };
+  return {
+    ok: true,
+    user: {
+      id: user.id,
+      first_name: String(user.first_name || "").slice(0, 64),
+      username: String(user.username || "").slice(0, 64),
+      language_code: String(user.language_code || "").slice(0, 16),
+    },
+  };
 }
 
-// The Mini App only renders these fields; dropping charts and raw history
-// keeps its periodic refresh small.
+const AUTH_ERROR_STATUS = { forbidden: 403, not_configured: 503 };
+
+async function requireMiniAppAuth(request, env) {
+  const auth = await verifyInitData(request.headers.get("X-Telegram-Init-Data") || "", env);
+  if (auth.ok) return { user: auth.user };
+  return {
+    response: json({ error: "unauthorized", reason: auth.reason }, AUTH_ERROR_STATUS[auth.reason] || 401),
+  };
+}
+
+async function handleMiniAppSession(request, env) {
+  const auth = await requireMiniAppAuth(request, env);
+  if (auth.response) return auth.response;
+  return json({ ok: true, server_time: Math.floor(Date.now() / 1000), user: auth.user });
+}
+
+// Everything the Mini App renders, minus raw history the desktop uses. The
+// 24-point median chart is kept for the item card.
 const MINIAPP_FIELDS = [
   "key", "id", "name", "category", "pack", "variant", "quality", "quality_rank",
-  "ask", "median", "sales", "offers", "change_pct", "stale", "trend", "trade", "reason",
+  "ask", "median", "mean", "min", "max", "sales", "hours", "volume", "stock", "offers",
+  "total_lots", "read_lots", "change_pct", "chart", "stale", "trend", "trade", "reason",
+  "checked", "lot_checked", "history_as_of", "lots_as_of", "last_sale", "last_lot",
+  "partial", "partial_lots", "active_burst",
 ];
 
 function slimItem(item) {
   const out = {};
   for (const field of MINIAPP_FIELDS) {
-    if (item && item[field] !== undefined) out[field] = item[field];
+    if (!item || item[field] === undefined) continue;
+    out[field] = field === "chart" && Array.isArray(item.chart) ? item.chart.slice(-240) : item[field];
   }
   return out;
 }
 
 async function handleMiniAppData(request, env) {
-  const initData = request.headers.get("X-Telegram-Init-Data") || "";
-  let user;
-  try {
-    user = await validateMiniAppInitData(initData, env);
-  } catch {
-    user = null;
-  }
-  if (!user) return json({ error: "unauthorized" }, 401);
+  const auth = await requireMiniAppAuth(request, env);
+  if (auth.response) return auth.response;
   try {
     const latest = await getLatest(env);
     return json({
@@ -210,6 +254,57 @@ async function handleMiniAppData(request, env) {
   } catch {
     return json({ error: "data unavailable" }, 502);
   }
+}
+
+async function handleMiniAppWatch(request, env) {
+  const auth = await requireMiniAppAuth(request, env);
+  if (auth.response) return auth.response;
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "bad body" }, 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "bad body" }, 400);
+  const id = String(body.id || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,60}$/.test(id)) return json({ error: "bad id" }, 400);
+  if (typeof body.on !== "boolean") return json({ error: "bad action" }, 400);
+  try {
+    const ids = await readWatchlist(env);
+    const pos = ids.indexOf(id);
+    if (body.on && pos < 0) {
+      ids.push(id);
+      if (ids.length > 200) ids.length = 200;
+    }
+    if (!body.on && pos >= 0) ids.splice(pos, 1);
+    await writeWatchlist(env, ids);
+    resetCaches();
+    return json({ ok: true, favorites: ids });
+  } catch (err) {
+    console.error("miniapp watch failed", String(err?.message || "unknown").replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot<token>"));
+    return json({ error: "watchlist unavailable" }, 502);
+  }
+}
+
+const fontCache = new Map();
+
+function fontResponse(name, b64) {
+  let bytes = fontCache.get(name);
+  if (!bytes) {
+    const bin = atob(b64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    fontCache.set(name, bytes);
+  }
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      "Content-Type": "font/woff2",
+      "Cache-Control": "public, max-age=86400, immutable",
+      "Content-Length": String(bytes.length),
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
 
 function miniAppUrl(env) {
@@ -588,7 +683,7 @@ const HELP = [
   "<b>Fusty's Market Bot</b>",
   "Данные приходят из закрытого репозитория с облачным сбором STALZONE.",
   "",
-  "/app — открыть приложение мониторинга (рост, падение, выгодные лоты)",
+  "/app — открыть приложение мониторинга (вход только для владельца через проверку Telegram)",
   "/price <название> — цена, медиана, ликвидность и сигнал",
   "/top — сильные движения и выгодные лоты",
   "/watch <название или ID> — добавить в избранное",
@@ -660,7 +755,7 @@ async function handleTelegram(request, env) {
         const keyboard = miniAppKeyboard(env);
         if (keyboard) replyExtra = { reply_markup: keyboard };
       } else if (command === "app" || command === "monitor") {
-        reply = "<b>Мониторинг рынка</b>\nНажми кнопку ниже, чтобы открыть приложение в Telegram.";
+        reply = "<b>Мониторинг рынка</b>\nНажми кнопку ниже, чтобы открыть приложение в Telegram. Доступ только для владельца: приложение проверяет подписанный вход Telegram.";
         const keyboard = miniAppKeyboard(env);
         if (keyboard) replyExtra = { reply_markup: keyboard };
       } else if (command === "price" || command === "p" || command === "item" || command === "цена") {

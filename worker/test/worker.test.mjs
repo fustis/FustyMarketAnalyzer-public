@@ -92,6 +92,8 @@ function mockFetch(state) {
         return new Response(JSON.stringify({ content: { sha: "new" } }), { status: 200 });
       }
       if (state.watchlist) {
+        const accept = String((init.headers || {}).Accept || (init.headers || {}).accept || "");
+        if (accept.includes("raw")) return new Response(JSON.stringify(state.watchlist), { status: 200 });
         return new Response(JSON.stringify({ sha: "abc" }), { status: 200 });
       }
       return new Response("not found", { status: 404 });
@@ -328,7 +330,8 @@ test("/api/publish stores a gzipped laptop snapshot and bot reads it", async () 
   );
   const miniData = await mini.json();
   assert.equal(miniData.items[0].name, "Свежий водонос");
-  assert.equal(miniData.items[0].chart, undefined);
+  assert.deepEqual(miniData.items[0].chart, [1, 2, 3]);
+  assert.equal(miniData.items[0].mean, 327.8);
 });
 
 test("scheduled skips dispatch while the laptop snapshot is fresh", async () => {
@@ -345,9 +348,9 @@ test("scheduled skips dispatch while the laptop snapshot is fresh", async () => 
   assert.equal(state.dispatches.length, 1);
 });
 
-async function makeInitData(userId, token, hashOverride = null) {
+async function makeInitData(userId, token, hashOverride = null, authDate = Math.floor(Date.now() / 1000)) {
   const params = new URLSearchParams({
-    auth_date: String(Math.floor(Date.now() / 1000)),
+    auth_date: String(authDate),
     query_id: "test-query",
     user: JSON.stringify({ id: userId, first_name: "Fusty", username: "xFusty" }),
   });
@@ -367,15 +370,86 @@ async function makeInitData(userId, token, hashOverride = null) {
   return params.toString();
 }
 
-test("/app serves the Telegram Mini App", async () => {
+test("/app serves the redesigned Mini App behind an auth gate", async () => {
   setup();
   const res = await worker.fetch(new Request("https://bot.example/app"), env);
   assert.equal(res.status, 200);
   assert.match(res.headers.get("Content-Type"), /text\/html/);
+  assert.match(res.headers.get("Content-Security-Policy"), /font-src 'self'/);
+  assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
   const html = await res.text();
   assert.match(html, /telegram-web-app\.js/);
-  assert.match(html, /Fusty Market Monitor/);
+  assert.match(html, /Fusty’s/);
+  assert.match(html, /Проверяем авторизацию Telegram/);
+  assert.match(html, /Доступ запрещён/);
+  assert.match(html, /X-Telegram-Init-Data/);
+  assert.match(html, /\/api\/miniapp\/session/);
   assert.match(html, /\/api\/miniapp\/data/);
+  assert.match(html, /\/api\/miniapp\/watch/);
+  assert.match(html, /Аукцион/);
+  assert.match(html, /Перепродажа/);
+  assert.match(html, /Артефакты/);
+  assert.match(html, /Сигналы/);
+  assert.match(html, /onest-ru\.woff2/);
+  assert.doesNotMatch(html, /Fusty Market Monitor/);
+});
+
+test("Onest font assets are served from the Worker", async () => {
+  setup();
+  for (const path of ["/onest-ru.woff2", "/onest.woff2"]) {
+    const res = await worker.fetch(new Request("https://bot.example" + path), env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("Content-Type"), "font/woff2");
+    assert.match(res.headers.get("Cache-Control"), /max-age=86400/);
+    assert.ok((await res.arrayBuffer()).byteLength > 10000);
+  }
+});
+
+test("/api/miniapp/session verifies Telegram signature, age and owner", async () => {
+  setup();
+  const url = "https://bot.example/api/miniapp/session";
+  const missing = await worker.fetch(new Request(url), env);
+  assert.equal(missing.status, 401);
+  assert.equal((await missing.json()).reason, "missing");
+
+  const init = await makeInitData(777, env.TELEGRAM_BOT_TOKEN);
+  const ok = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": init } }), env);
+  assert.equal(ok.status, 200);
+  const session = await ok.json();
+  assert.equal(session.ok, true);
+  assert.equal(session.user.id, 777);
+  assert.equal(session.user.first_name, "Fusty");
+  assert.equal(session.user.username, "xFusty");
+
+  const badHash = await makeInitData(777, env.TELEGRAM_BOT_TOKEN, "0".repeat(64));
+  const badRes = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": badHash } }), env);
+  assert.equal(badRes.status, 401);
+  assert.equal((await badRes.json()).reason, "invalid");
+
+  const wrongUser = await makeInitData(999, env.TELEGRAM_BOT_TOKEN);
+  const wrongRes = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": wrongUser } }), env);
+  assert.equal(wrongRes.status, 403);
+  assert.equal((await wrongRes.json()).reason, "forbidden");
+
+  const old = await makeInitData(777, env.TELEGRAM_BOT_TOKEN, null, Math.floor(Date.now() / 1000) - 25 * 3600);
+  const oldRes = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": old } }), env);
+  assert.equal(oldRes.status, 401);
+  assert.equal((await oldRes.json()).reason, "expired");
+
+  const future = await makeInitData(777, env.TELEGRAM_BOT_TOKEN, null, Math.floor(Date.now() / 1000) + 3600);
+  const futureRes = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": future } }), env);
+  assert.equal(futureRes.status, 401);
+  assert.equal((await futureRes.json()).reason, "expired");
+});
+
+test("Mini App fails closed when the owner id is not configured", async () => {
+  setup();
+  const openEnv = { ...env, TELEGRAM_ALLOWED_CHAT_ID: "", TELEGRAM_ALLOWED_USER_ID: "" };
+  const init = await makeInitData(777, env.TELEGRAM_BOT_TOKEN);
+  const req = new Request("https://bot.example/api/miniapp/data", { headers: { "X-Telegram-Init-Data": init } });
+  const res = await worker.fetch(req, openEnv);
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).reason, "not_configured");
 });
 
 test("/api/miniapp/data validates Telegram initData and returns items", async () => {
@@ -392,6 +466,8 @@ test("/api/miniapp/data validates Telegram initData and returns items", async ()
   assert.equal(data.items.length, 3);
   assert.equal(data.items[0].name, "Водонос");
   assert.equal(typeof data.server_time, "number");
+  assert.equal(data.items[0].mean, 327.8);
+  assert.equal(data.items[0].offers, 107);
 
   const badHash = await makeInitData(777, env.TELEGRAM_BOT_TOKEN, "0".repeat(64));
   const badRes = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": badHash } }), env);
@@ -399,7 +475,58 @@ test("/api/miniapp/data validates Telegram initData and returns items", async ()
 
   const wrongUser = await makeInitData(999, env.TELEGRAM_BOT_TOKEN);
   const wrongRes = await worker.fetch(new Request(url, { headers: { "X-Telegram-Init-Data": wrongUser } }), env);
-  assert.equal(wrongRes.status, 401);
+  assert.equal(wrongRes.status, 403);
+});
+
+test("/api/miniapp/data returns all UI fields as plain JSON for edge compression", async () => {
+  setup();
+  const init = await makeInitData(777, env.TELEGRAM_BOT_TOKEN);
+  const req = new Request("https://bot.example/api/miniapp/data", {
+    headers: { "X-Telegram-Init-Data": init, "Accept-Encoding": "gzip" },
+  });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 200);
+  // Cloudflare compresses plain JSON at the edge; the Worker itself must not double-compress.
+  assert.equal(res.headers.get("Content-Encoding"), null);
+  const data = await res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.items.length, 3);
+  assert.equal(data.items[1].name, "Магма <тест>");
+  assert.equal(data.items[0].mean, 327.8);
+  assert.equal(data.items[0].hours, 23);
+  assert.equal(data.items[0].stock, 5350);
+  assert.equal(data.items[0].offers, 107);
+});
+
+test("/api/miniapp/watch updates the owner watchlist with valid auth", async () => {
+  const state = setup();
+  const url = "https://bot.example/api/miniapp/watch";
+  const denied = await worker.fetch(new Request(url, { method: "POST", body: JSON.stringify({ id: "m22k", on: true }) }), env);
+  assert.equal(denied.status, 401);
+
+  const init = await makeInitData(777, env.TELEGRAM_BOT_TOKEN);
+  const post = (body) => worker.fetch(new Request(url, {
+    method: "POST",
+    headers: { "X-Telegram-Init-Data": init, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }), env);
+
+  const add = await post({ id: "m22k", on: true });
+  assert.equal(add.status, 200);
+  const added = await add.json();
+  assert.equal(added.ok, true);
+  assert.deepEqual(added.favorites, ["m22k"]);
+  assert.deepEqual(state.watchlist, ["m22k"]);
+
+  const again = await post({ id: "m22k", on: true });
+  assert.deepEqual((await again.json()).favorites, ["m22k"]);
+
+  const remove = await post({ id: "m22k", on: false });
+  assert.deepEqual((await remove.json()).favorites, []);
+  assert.deepEqual(state.watchlist, []);
+
+  assert.equal((await post({ id: "bad id!", on: true })).status, 400);
+  assert.equal((await post({ id: "m22k", on: "yes" })).status, 400);
 });
 
 test("/start and /app include a Mini App button", async () => {

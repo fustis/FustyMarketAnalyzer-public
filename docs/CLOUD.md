@@ -21,7 +21,10 @@ Cloudflare Worker:
   GET /api/sync (Bearer APP_SYNC_TOKEN) --> app-sync.json.gz
   GET /api/latest (Bearer APP_SYNC_TOKEN) --> latest.json (KV, если свежий)
   GET /api/publish (POST, Bearer APP_SYNC_TOKEN) <-- снимок с ноутбука
-  GET /api/miniapp/data --> сжатая сводка для Telegram Mini App
+  GET /api/miniapp/session (подпись Telegram) --> проверка владельца для Mini App
+  GET /api/miniapp/data (подпись Telegram) --> данные для Mini App (сжатие на краю Cloudflare)
+  POST /api/miniapp/watch (подпись Telegram) --> избранное из Mini App
+  /app --> интерфейс Mini App в стиле приложения (без входа показывает только экран блокировки)
 
 Приложение на ПК при открытии:
   читает cloud.json -> забирает /api/sync -> обновляет локальные снимки, если облако новее
@@ -121,6 +124,16 @@ curl -sS "https://api.telegram.org/bot<TOKEN>/setWebhook" \
 - `/watch <название или ID>` / `/unwatch ...` — избранное (попадает в `watchlist.json`, следующий сбор проверяет предметы первыми);
 - `/status` — свежесть данных и состояние сбора;
 - `/help`.
+
+### Mini App в Telegram и проверка входа
+
+`GET /app` отдаёт интерфейс в стиле приложения: шапка с логотипом, сводка, разделы **Аукцион**, **Перепродажа** (купить на рост / может упасть / по цели / все расчёты), **Артефакты** (точка заточки, качество, фильтр +10 и выше) и **Сигналы**; карточка предмета с графиком медианы за 24 ч, сигналом и расчётом перепродажи; избранное сохраняется в `watchlist.json`. Шрифт Onest отдаётся Worker по `/onest-ru.woff2` и `/onest.woff2`.
+
+Доступ закрыт проверкой Telegram:
+- страница не показывает данные, пока `GET /api/miniapp/session` с заголовком `X-Telegram-Init-Data` не подтвердит пользователя; вне Telegram показывается экран «Нужна авторизация Telegram»;
+- Worker проверяет подпись `initData` ключом бота (HMAC-SHA256 от `WebAppData`), срок `auth_date` (не старше 24 ч и не из будущего), наличие `user.id`;
+- если `TELEGRAM_ALLOWED_CHAT_ID`/`TELEGRAM_ALLOWED_USER_ID` не задан или не совпадает с `user.id`, доступ запрещён (fail-closed): 503 `not_configured` или 403 `forbidden`; без заголовка/с битой подписью — 401;
+- та же проверка выполняется для `GET /api/miniapp/data` и `POST /api/miniapp/watch` (`id`, `on`); бот по-прежнему отвечает только владельцу.
 
 ## 4. Синхронизация приложения на ПК
 
