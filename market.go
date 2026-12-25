@@ -241,6 +241,9 @@ func (s *Source) readHistory(ctx context.Context, region string, item Item, old 
 			cutoff = max(cutoff, old.Sales[0].Time-1)
 		}
 		limit := 5
+		if isTrackedGift(item.ID) {
+			limit = 2
+		}
 		if s.compact {
 			// A watchlist build merges the most recent page into its cache.
 			// Don't let the busiest items use up the budget before any lots arrive.
@@ -346,7 +349,11 @@ func (s *Source) readLots(ctx context.Context, region string, item Item, old Sna
 		if old.LotsIssue == repeatedPage && old.LotsAsOf/3600 == p.asOf/3600 {
 			reason = repeatedPage
 		} else {
-			for n := 1; n < 30 && count < total; n++ {
+			maxPages := 30
+			if isTrackedGift(item.ID) {
+				maxPages = 3
+			}
+			for n := 1; n < maxPages && count < total; n++ {
 				page, e := s.fetch(ctx, region, item, "lots", int(count))
 				if e != nil {
 					var er *MarketError
