@@ -53,10 +53,15 @@ func (s *assetsServer) icon(w http.ResponseWriter, r *http.Request) {
 	m := s.app.status[id]
 	active := m != nil && len(m.rows) > 0
 	s.app.mu.RUnlock()
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	w.Header().Set("Content-Type", "image/png")
-	if b, err := files.ReadFile("web/icons/" + id + ".png"); err == nil {
+	// A missing icon must stay cacheable only as a miss: an item may become
+	// active later or get a local icon, so do not pin 404 for a day.
+	sendIcon := func(b []byte) {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.Header().Set("Content-Type", "image/png")
 		w.Write(b)
+	}
+	if b, err := files.ReadFile("web/icons/" + id + ".png"); err == nil {
+		sendIcon(b)
 		return
 	}
 	if !ok || !active || !strings.HasPrefix(it.Icon, "/icons/") || strings.Contains(it.Icon, "..") || !strings.HasSuffix(it.Icon, ".png") {
@@ -66,7 +71,7 @@ func (s *assetsServer) icon(w http.ResponseWriter, r *http.Request) {
 	key := region + "-" + id
 	path := filepath.Join(s.app.dir, "icons", key+".png")
 	if b, e := os.ReadFile(path); e == nil {
-		w.Write(b)
+		sendIcon(b)
 		return
 	}
 	s.mu.Lock()
@@ -103,7 +108,7 @@ func (s *assetsServer) icon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = os.WriteFile(path, b, 0600)
-	w.Write(b)
+	sendIcon(b)
 }
 func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 	mux := http.NewServeMux()
