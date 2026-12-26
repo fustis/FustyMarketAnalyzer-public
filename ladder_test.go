@@ -200,7 +200,7 @@ func TestBuildOfferTargetRollAwareAndConservative(t *testing.T) {
 	}
 	level.Ask = 100
 	rollAboveAsk := buildOfferTarget(level, &rollPriceSample{prices24: []float64{180}}, 120, false)
-	if rollAboveAsk == nil || rollAboveAsk.Median != 100 || rollAboveAsk.Source != "выкуп" || !rollAboveAsk.Capped {
+	if rollAboveAsk == nil || rollAboveAsk.Median != 100 || rollAboveAsk.Source != "выкуп" || !rollAboveAsk.Capped || rollAboveAsk.PriceSales != 1 {
 		t.Fatalf("ask cap must bound target: %+v", rollAboveAsk)
 	}
 	nativeCheapest := buildOfferTarget(level, &rollPriceSample{prices24: []float64{180}}, 100, true)

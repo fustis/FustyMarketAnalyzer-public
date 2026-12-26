@@ -7,6 +7,7 @@ const MIN_ROI = 10;
 const QUALITY_NAMES = ["Обычный", "Необычный", "Особый", "Редкий", "Исключительный", "Легендарный", "Уникальный"];
 const PUSHED_KEY = "latest_pushed";
 const LAPTOP_FRESH_SECONDS = 180;
+const STALE_AFTER = 20 * 60;
 const LATEST_MEMO_MS = 5000;
 let latestMemo = { key: "", at: 0, value: null };
 let watchMemo = { key: "", at: 0, value: null };
@@ -74,7 +75,7 @@ export default {
   },
   async scheduled(event, env) {
     const pushed = await readPushed(env);
-    if (pushed && pushed.pushedAt && Math.floor(Date.now() / 1000) - pushed.pushedAt < LAPTOP_FRESH_SECONDS) {
+    if (laptopActive(pushed, Math.floor(Date.now() / 1000))) {
       return;
     }
     await dispatchCollection(env);
@@ -163,7 +164,7 @@ async function hmacSha256(key, data) {
 // closed: without a configured owner id even a valid Telegram launch is denied.
 async function verifyInitData(initData, env, nowSec = Math.floor(Date.now() / 1000)) {
   const token = env.TELEGRAM_BOT_TOKEN || "";
-  const allowed = String(env.TELEGRAM_ALLOWED_CHAT_ID || env.TELEGRAM_ALLOWED_USER_ID || "").trim();
+  const allowed = String(env.TELEGRAM_ALLOWED_USER_ID || env.TELEGRAM_ALLOWED_CHAT_ID || "").trim();
   if (!token || !allowed) return { ok: false, reason: "not_configured" };
   if (!initData || typeof initData !== "string" || initData.length > 8192) {
     return { ok: false, reason: "missing" };
@@ -174,6 +175,7 @@ async function verifyInitData(initData, env, nowSec = Math.floor(Date.now() / 10
   } catch {
     return { ok: false, reason: "invalid" };
   }
+  if (["hash", "user", "auth_date"].some((key) => params.getAll(key).length !== 1)) return { ok: false, reason: "invalid" };
   const hash = params.get("hash") || "";
   if (!/^[0-9a-fA-F]{64}$/.test(hash)) return { ok: false, reason: "invalid" };
   params.delete("hash");
@@ -228,7 +230,7 @@ const MINIAPP_FIELDS = [
   "ask", "median", "mean", "min", "max", "sales", "hours", "volume", "stock", "offers",
   "total_lots", "read_lots", "change_pct", "chart", "stale", "trend", "trade", "reason",
   "checked", "lot_checked", "history_as_of", "lots_as_of", "last_sale", "last_lot",
-  "partial", "partial_lots", "active_burst",
+  "partial", "partial_lots", "active_burst", "quote_until", "day_night", "scenario",
 ];
 
 function slimItem(item) {
@@ -279,6 +281,8 @@ async function handleMiniAppData(request, env) {
     return json({
       ok: true,
       server_time: Math.floor(Date.now() / 1000),
+      source: latest.source,
+      hidden_stale: latest.hidden_stale || 0,
       region: latest.region || "RU",
       generated_at: latest.generated_at || 0,
       summary: latest.summary || {},
@@ -304,17 +308,8 @@ async function handleMiniAppWatch(request, env) {
   if (!/^[A-Za-z0-9_-]{1,60}$/.test(id)) return json({ error: "bad id" }, 400);
   if (typeof body.on !== "boolean") return json({ error: "bad action" }, 400);
   try {
-    const ids = await readWatchlistOptional(env);
-    if (ids === null) return json({ ok: false, error: "watchlist unavailable" }, 502);
-    const pos = ids.indexOf(id);
-    if (body.on && pos < 0) {
-      ids.push(id);
-      if (ids.length > 200) ids.length = 200;
-    }
-    if (!body.on && pos >= 0) ids.splice(pos, 1);
-    await writeWatchlist(env, ids);
-    resetCaches();
-    watchMemo = { key: watchKey(env), at: Date.now(), value: ids };
+    const ids = await editWatchlist(env, id, body.on);
+    if (!ids) return json({ ok: false, error: "В списке уже 200 предметов" }, 409);
     return json({ ok: true, favorites: ids });
   } catch (err) {
     console.error("miniapp watch failed", String(err?.message || "unknown").replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot<token>"));
@@ -402,7 +397,7 @@ async function fetchDataFile(env, path) {
   return res;
 }
 
-async function readPushed(env, needData = false) {
+async function readPushed(env) {
   const kv = env && env.MARKET_KV;
   if (!kv) return null;
   try {
@@ -410,7 +405,6 @@ async function readPushed(env, needData = false) {
     if (!value || !metadata) return null;
     const pushedAt = Number(metadata.pushed_at) || 0;
     const generatedAt = Number(metadata.generated_at) || 0;
-    if (!needData) return { pushedAt, generatedAt, data: null };
     let data;
     try {
       data = JSON.parse(value);
@@ -424,31 +418,54 @@ async function readPushed(env, needData = false) {
   }
 }
 
+function freshItem(item, generated, now) {
+  if (!item || item.stale || !item.key || !item.id) return false;
+  const until = Number(item.quote_until || item.trade?.end || 0);
+  if (until && until <= now) return false;
+  const stamps = [generated, item.history_as_of || item.checked || generated, item.lots_as_of || item.lot_checked || generated];
+  return stamps.every((at) => Number(at) > 0 && at <= now + 120 && now - at <= STALE_AFTER);
+}
+
+function laptopActive(pushed, now) {
+  const data = pushed?.data;
+  if (!data || !pushed.pushedAt || data.summary?.paused || data.summary?.ready === false) return false;
+  const stamps = [pushed.pushedAt, Number(data.generated_at), Number(data.summary?.last_success) || Number(data.generated_at)];
+  if (stamps.some((at) => !at || at > now + 120 || now - at >= LAPTOP_FRESH_SECONDS)) return false;
+  return data.items.some((x) => freshItem(x, data.generated_at, now));
+}
+
+function visibleLatest(data, now) {
+  const items = data.items.filter((item) => freshItem(item, data.generated_at, now));
+  return { ...data, items, hidden_stale: data.items.length - items.length };
+}
+
+// The laptop clock stopping is not a reason to rewind the price list. The
+// cloud may need a full collection pass before it has a newer snapshot.
 async function getLatest(env) {
   const key = `${env.GITHUB_DATA_REPO || ""}|${env.GITHUB_DATA_BRANCH || ""}|${env.MARKET_KV ? "kv" : "no-kv"}`;
-  const now = Date.now();
+  const now = Date.now(), sec = Math.floor(now / 1000);
   if (latestMemo.value && latestMemo.key === key && now - latestMemo.at < LATEST_MEMO_MS) {
-    return latestMemo.value;
+    return visibleLatest(latestMemo.value, sec);
   }
-  const pushed = await readPushed(env, true);
-  if (pushed && pushed.pushedAt && Math.floor(now / 1000) - pushed.pushedAt <= LAPTOP_FRESH_SECONDS) {
-    latestMemo = { key, at: now, value: pushed.data };
-    return pushed.data;
-  }
-  try {
-    const res = await fetchDataFile(env, "latest.json");
-    if (!res.ok) throw new Error("latest.json unavailable");
-    const data = await res.json();
-    if (!validLatest(data)) throw new Error("latest.json has wrong shape");
-    latestMemo = { key, at: now, value: data };
-    return data;
-  } catch (err) {
-    if (pushed && pushed.data) {
-      latestMemo = { key, at: now, value: pushed.data };
-      return pushed.data;
+  const pushed = await readPushed(env);
+  let snapshot = pushed?.data ? { ...pushed.data, source: "laptop" } : null;
+  if (!laptopActive(pushed, sec)) {
+    try {
+      const res = await fetchDataFile(env, "latest.json");
+      if (!res.ok) throw new Error("latest.json unavailable");
+      const data = await res.json();
+      if (!validLatest(data) || !(data.generated_at > 0) || data.generated_at > sec + 120) throw new Error("invalid cloud snapshot");
+      const newer = !snapshot || data.generated_at >= snapshot.generated_at;
+      const usable = data.items.some((x) => freshItem(x, data.generated_at, sec));
+      const laptopHasPrices = snapshot?.items.some((x) => freshItem(x, snapshot.generated_at, sec));
+      if (!laptopHasPrices || (newer && usable)) snapshot = { ...data, source: "cloud" };
+    } catch (err) {
+      if (!snapshot) throw err;
     }
-    throw err;
   }
+  if (!snapshot) throw new Error("no market data");
+  latestMemo = { key, at: now, value: snapshot };
+  return visibleLatest(snapshot, sec);
 }
 
 async function handlePublish(request, env) {
@@ -478,6 +495,7 @@ async function handlePublish(request, env) {
   }
   if (!validLatest(data)) return json({ ok: false, error: "bad shape" }, 400);
   const pushedAt = Math.floor(Date.now() / 1000);
+  if (!laptopActive({ pushedAt, data }, pushedAt)) return json({ ok: false, error: "no fresh local prices" }, 409);
   try {
     await kv.put(PUSHED_KEY, text, {
       metadata: { pushed_at: pushedAt, generated_at: Number(data.generated_at) || 0 },
@@ -503,7 +521,7 @@ function b64decode(text) {
   return new TextDecoder().decode(bytes);
 }
 
-async function writeWatchlist(env, ids) {
+async function editWatchlist(env, id, on) {
   const { repo, branch, token } = repoConfig(env);
   if (!token) throw new Error("no GitHub token");
   const headers = {
@@ -513,28 +531,38 @@ async function writeWatchlist(env, ids) {
     "User-Agent": "fusty-market-bot",
     "Content-Type": "application/json",
   };
-  let sha = null;
-  const currentRes = await fetch(
-    `${GH_API}/repos/${repo}/contents/watchlist.json?ref=${encodeURIComponent(branch)}`,
-    { headers },
-  );
-  if (currentRes.ok) {
-    const current = await currentRes.json();
-    if (current && current.sha) sha = current.sha;
+  const url = `${GH_API}/repos/${repo}/contents/watchlist.json`;
+  // Read contents and revision together. Reapply only the requested change
+  // if another Telegram session saved the list in the meantime.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const current = await fetch(`${url}?ref=${encodeURIComponent(branch)}`, { headers, cf: { cacheTtl: 0 } });
+    if (!current.ok && current.status !== 404) throw new Error(`GitHub read HTTP ${current.status}`);
+    let value = [], sha;
+    if (current.ok) {
+      const file = await current.json();
+      if (!file?.sha || !file.content) throw new Error("Missing watchlist revision");
+      sha = file.sha;
+      value = JSON.parse(b64decode(file.content));
+    }
+    const raw = Array.isArray(value) ? value : value?.favorites;
+    if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string" || !/^[A-Za-z0-9_-]{1,60}$/.test(x))) {
+      throw new Error("Invalid watchlist");
+    }
+    const ids = [...new Set(raw)];
+    if (ids.includes(id) !== on) {
+      if (on && ids.length >= 200) return null;
+      if (on) ids.push(id);
+      else ids.splice(ids.indexOf(id), 1);
+      const next = Array.isArray(value) ? ids : { ...value, favorites: ids };
+      const body = { message: "bot: update watchlist", content: b64encode(JSON.stringify(next, null, 2) + "\n"), branch, sha };
+      const saved = await fetch(url, { method: "PUT", headers, body: JSON.stringify(body) });
+      if (saved.status === 409 || saved.status === 422) continue;
+      if (!saved.ok) throw new Error(`GitHub write HTTP ${saved.status}`);
+    }
+    watchMemo = { key: watchKey(env), at: Date.now(), value: ids };
+    return ids;
   }
-  const text = JSON.stringify(ids, null, 2) + "\n";
-  const body = {
-    message: "bot: update watchlist",
-    content: b64encode(text),
-    branch,
-  };
-  if (sha) body.sha = sha;
-  const res = await fetch(`${GH_API}/repos/${repo}/contents/watchlist.json`, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`GitHub write HTTP ${res.status}`);
+  throw new Error("Watchlist changed concurrently");
 }
 
 function escapeHtml(value) {
@@ -595,13 +623,14 @@ function norm(text) {
 }
 
 function findItems(latest, query) {
-  const q = norm(query);
+  const q = norm(query).slice(0, 120);
   if (!q) return [];
-  const tokens = q.split(/\s+/).filter(Boolean);
+  const pack = q.match(/(?:^|\s)[xх×#]\s*(\d+)$/u);
+  const tokens = (pack ? q.slice(0, pack.index) : q).split(/\s+/).filter(Boolean);
   const found = [];
   for (const item of latest.items || []) {
-    if (!item || !item.key) continue;
-    const hay = norm(`${item.name || ""} ${item.id || ""} ${item.variant || ""}`);
+    if (!item || !item.key || (pack && Number(pack[1]) !== Number(item.pack))) continue;
+    const hay = norm(`${item.name || ""} ${item.id || ""} ${item.variant || ""} ${variantText(item)}`);
     if (!tokens.every((t) => hay.includes(t))) continue;
     let score = 0;
     if (norm(item.name) === q) score += 60;
@@ -615,7 +644,7 @@ function findItems(latest, query) {
   return found.map((x) => x.item);
 }
 
-function priceDetail(item, generated) {
+function priceDetail(item, generated, minROI = MIN_ROI) {
   const lines = [`<b>${displayName(item)}</b>`];
   const trend = item.trend || {};
   const change = Number(item.change_pct);
@@ -632,14 +661,28 @@ function priceDetail(item, generated) {
       `Сигнал: <b>${label}</b> (цель ${rub(trend.target)}/шт, ${pct(trend.projected_pct)}; проверок ${trials}, совпадений ${trend.hits ?? 0})`,
     );
   }
+  if (trend.trials >= 4 && Number.isFinite(trend.model_error)) {
+    lines.push(`Средняя ошибка ${trend.model_error.toFixed(1)}% · без изменения ${Number(trend.baseline_error).toFixed(1)}%`);
+  } else if (trend.direction === "up" || trend.direction === "down") {
+    lines.push("Предварительный прогноз, мало проверок.");
+  }
+  const p = item.day_night;
+  if (p) {
+    const day = p.day_sales ? rub(p.day) : "—", night = p.night_sales ? rub(p.night) : "—";
+    lines.push(`За штуку по МСК · день 08–22 ${day} (${p.day_sales}) · ночь 22–08 ${night} (${p.night_sales})`);
+    if (p.enough && p.buy && p.gross > 0) {
+      lines.push(`${p.buy === "day" ? "День → ночь" : "Ночь → день"} · при выкупе сейчас за ${rub(p.cost)} результат ${rub(p.gain)} за лот (${pct(p.roi)})`);
+    }
+    if (p.partial) lines.push("История за 7 дней неполная.");
+  }
   const trade = item.trade;
-  if (trade && Number(trade.gain) > 0 && Number(trade.roi) >= MIN_ROI) {
+  if (trade && Number(trade.gain) > 0 && Number(trade.roi) >= minROI) {
     const prefix = trade.qualifies ? "Расчётная перепродажа" : "Перепродажа";
     lines.push(
       `${prefix}: купить ${rub(trade.cost)} → продать ${rub(trade.gross)}; прибыль <b>${rub(trade.gain)}</b> (${pct(trade.roi)})`,
     );
   } else if (trade && Number(trade.gain) > 0) {
-    lines.push(`Перепродажа: доходность ${pct(trade.roi)} ниже порога ${MIN_ROI}%`);
+    lines.push(`Перепродажа: доходность ${pct(trade.roi)} ниже порога ${minROI}%`);
   } else if (item.reason) {
     lines.push(`Перепродажа: ${escapeHtml(item.reason)}`);
   }
@@ -665,9 +708,10 @@ function topMessage(latest) {
     .filter((x) => Number(x.sales) >= 10 && Number.isFinite(Number(x.change_pct)))
     .sort((a, b) => Math.abs(Number(b.change_pct)) - Math.abs(Number(a.change_pct)))
     .slice(0, 5);
+  const now = Math.floor(Date.now() / 1000);
   const trades = items
-    .filter((x) => x.trade && Number(x.trade.roi) >= MIN_ROI && Number(x.trade.gain) >= 500)
-    .sort((a, b) => Number(b.trade.gain) - Number(a.trade.gain))
+    .filter((x) => x.trade?.best && x.trade.qualifies && !x.partial_lots && x.quote_until > now + 60)
+    .sort((a, b) => b.trade.stress_gain - a.trade.stress_gain || b.trade.gain - a.trade.gain || b.trade.recent_at_target - a.trade.recent_at_target)
     .slice(0, 3);
   const lines = [`<b>Топ движения за сутки</b> (${escapeHtml(latest.region || "")}, ${msk(generated)} МСК)`];
   if (movers.length === 0) lines.push("Пока нет данных с достаточным объёмом продаж.");
@@ -679,7 +723,7 @@ function topMessage(latest) {
     lines.push("", "<b>Выгодные лоты</b>");
     trades.forEach((item, i) => {
       lines.push(
-        `${i + 1}. ${displayName(item)} — прибыль ${rub(item.trade.gain)} (${pct(item.trade.roi)}) · купить ${rub(item.trade.cost)}`,
+        `${i + 1}. ${displayName(item)} — прибыль ${rub(item.trade.gain)} (${pct(item.trade.roi)}) · купить ${rub(item.trade.cost)} → выставить ${rub(item.trade.gross)} · продаж от этой цены за 2 ч ${item.trade.recent_at_target}`,
       );
     });
   }
@@ -693,9 +737,11 @@ function statusMessage(latest, env) {
   const summary = latest.summary || {};
   const lines = [
     "<b>Статус сбора</b>",
+    latest.source === "laptop" ? "Цены с ноутбука" : "Облачный список наблюдения",
     `Регион: ${escapeHtml(latest.region || "—")} · данные на ${msk(latest.generated_at)} МСК (${Math.round(age / 60)} мин назад)`,
     `Ликвидных позиций: ${(latest.items || []).length} · проверено: ${summary.checked ?? "—"} из ${summary.total ?? "—"}`,
   ];
+  if (latest.hidden_stale) lines.push(`Скрыто устаревших вариантов: ${latest.hidden_stale}`);
   if (summary.paused) lines.push("Сбор приостановлен.");
   if (summary.warning) lines.push(`Предупреждение: ${escapeHtml(summary.warning)}`);
   const repo = String(env.GITHUB_DATA_REPO || "");
@@ -705,13 +751,13 @@ function statusMessage(latest, env) {
 
 const HELP = [
   "<b>Fusty's Market Bot</b>",
-  "Данные приходят из закрытого репозитория с облачным сбором STALZONE.",
+  "Цены STALZONE с ноутбука или из резервного облачного списка.",
   "",
   "/app — открыть приложение мониторинга (вход только для владельца через проверку Telegram)",
-  "/price <название> — цена, медиана, ликвидность и сигнал",
+  "/price &lt;название&gt; — цены днём и ночью, спрос и прогноз. Для пачки добавь ×10.",
   "/top — сильные движения и выгодные лоты",
-  "/watch <название или ID> — добавить в избранное",
-  "/unwatch <название или ID> — убрать из избранного",
+  "/watch &lt;название или ID&gt; — добавить в избранное",
+  "/unwatch &lt;название или ID&gt; — убрать из избранного",
   "/status — свежесть данных и состояние сбора",
   "/help — эта справка",
   "",
@@ -750,7 +796,8 @@ async function handleTelegram(request, env) {
   const userId = message?.from?.id ?? callback?.from?.id;
   const allowed = String(env.TELEGRAM_ALLOWED_CHAT_ID || env.TELEGRAM_ALLOWED_USER_ID || "").trim();
   if (!allowed) return json({ ok: true });
-  if (String(chatId) !== allowed && String(userId) !== allowed) return json({ ok: true });
+  const owner = String(env.TELEGRAM_ALLOWED_USER_ID || allowed).trim();
+  if (String(chatId) !== allowed || String(userId) !== owner) return json({ ok: true });
   if (callback) {
     const base = String(env.TELEGRAM_API_BASE || DEFAULT_API).replace(/\/+$/, "");
     const token = env.TELEGRAM_BOT_TOKEN || "";
@@ -769,7 +816,7 @@ async function handleTelegram(request, env) {
     let reply;
     let replyExtra = {};
     if (!text.startsWith("/")) {
-      reply = "Напиши /price <название> или /help.";
+      reply = "Напиши /price &lt;название&gt; или /help.";
     } else {
       const match = /^\/([A-Za-zА-Яа-яЁё_]+)(?:@\S+)?(?:\s+([\s\S]*))?$/.exec(text);
       const command = (match?.[1] || "").toLowerCase();
@@ -789,9 +836,9 @@ async function handleTelegram(request, env) {
           const latest = await getLatest(env);
           const items = findItems(latest, arg);
           if (items.length === 0) {
-            reply = `Ничего не найдено по запросу «${escapeHtml(arg)}». Попробуй часть названия или ID.`;
+            reply = latest.hidden_stale && !latest.items.length ? "Цены устарели. Жду следующую проверку рынка." : `Ничего не найдено по запросу «${escapeHtml(arg)}». Попробуй часть названия или ID.`;
           } else if (items.length === 1) {
-            reply = priceDetail(items[0], latest.generated_at);
+            reply = priceDetail(items[0], latest.generated_at, latest.config?.min_roi ?? MIN_ROI);
           } else {
             reply = fmtList(items, latest.generated_at);
           }
@@ -807,7 +854,7 @@ async function handleTelegram(request, env) {
           const latest = await getLatest(env);
           const matches = findItems(latest, arg);
           let target = matches[0];
-          if (matches.length > 1) {
+          if (matches.length > 1 && new Set(matches.map((x) => x.id)).size > 1) {
             const exact = matches.filter((x) => norm(x.name) === norm(arg));
             if (exact.length === 1) target = exact[0];
             else {
@@ -820,18 +867,10 @@ async function handleTelegram(request, env) {
             if (!id) {
               reply = "Предмет не найден в текущем списке ликвидных. Укажи точное название или ID.";
             } else {
-              const ids = await readWatchlistOptional(env);
-              if (ids === null) {
-                reply = "Не удалось прочитать список избранного. Попробуй позже.";
+              const ids = await editWatchlist(env, id, command === "watch");
+              if (!ids) {
+                reply = "В списке уже 200 предметов. Убери один перед добавлением.";
               } else {
-                if (command === "watch") {
-                  if (!ids.includes(id)) ids.push(id);
-                  if (ids.length > 200) ids.length = 200;
-                } else {
-                  const pos = ids.indexOf(id);
-                  if (pos >= 0) ids.splice(pos, 1);
-                }
-                await writeWatchlist(env, ids);
                 const name = target ? displayName(target) : escapeHtml(id);
                 reply = command === "watch"
                   ? `Добавлено в избранное: ${name} (ID <code>${escapeHtml(id)}</code>). Следующий сбор проверит его в первую очередь.`

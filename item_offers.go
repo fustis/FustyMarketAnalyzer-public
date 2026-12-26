@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"sort"
 )
 
@@ -23,143 +22,142 @@ type ItemOffer struct {
 	End         int64       `json:"end"`
 	Checked     int64       `json:"checked"`
 	Stale       bool        `json:"stale"`
+	Partial     bool        `json:"partial,omitempty"`
 	Above24     int         `json:"above_24"`
 	Above7      int         `json:"above_7"`
 	Target      OfferTarget `json:"target"`
 }
 
 type ItemRef struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Cat  string `json:"cat"`
+	Pooled  *OfferTarget `json:"pooled,omitempty"`
+	Checked int64        `json:"checked,omitempty"`
+	Stale   bool         `json:"stale,omitempty"`
+	Partial bool         `json:"partial,omitempty"`
+	Read    int64        `json:"read,omitempty"`
+	Total   int64        `json:"total,omitempty"`
+	ID      string       `json:"id"`
+	Name    string       `json:"name"`
+	Cat     string       `json:"cat"`
 }
 
 type itemOfferGroup struct {
-	sales  []Sale
-	lots   []Lot
-	target OfferTarget
+	prices24, prices7 []float64
+	target            OfferTarget
 }
 
-func buildItemOffersForItem(item Item, s Snapshot, _ Config, now int64) []ItemOffer {
+func (g *itemOfferGroup) addSale(s Sale, now int64) {
+	if s.Time <= now-7*day || s.Time > now || s.Price <= 0 || s.Amount <= 0 || s.Variant == "?" {
+		return
+	}
+	g.prices7 = append(g.prices7, s.Unit())
+	if s.Time > now-day {
+		g.prices24 = append(g.prices24, s.Unit())
+	}
+}
+
+func (g *itemOfferGroup) price() {
+	t := &g.target
+	t.Sales24, t.Sales7 = len(g.prices24), len(g.prices7)
+	// median sorts in place. The same ordered prices are reused to count
+	// demand for every lot, including gifts with thousands of sales.
+	m24, m7 := median(g.prices24), median(g.prices7)
+	switch {
+	case t.Sales24 >= 3 && safePrice(m24):
+		t.Median, t.Basis = m24, "24ч"
+	case t.Sales7 >= 3 && safePrice(m7):
+		t.Median, t.Basis = m7, "7д"
+	}
+}
+
+func atOrAbove(sorted []float64, unit float64) int {
+	return len(sorted) - sort.SearchFloat64s(sorted, unit-1e-9)
+}
+
+func buildItemOffersForItem(item Item, s Snapshot, cfg Config, now int64) []ItemOffer {
+	out, _ := buildItemReport(item, s, cfg, now)
+	return out
+}
+
+func buildItemReport(item Item, s Snapshot, _ Config, now int64) ([]ItemOffer, *OfferTarget) {
 	if item.Cat == "" || item.Cat == "artefact" || s.ID != item.ID {
-		return nil
+		return nil, nil
 	}
-	lotChecked := s.LotChecked
-	checked := lotChecked
-	if checked == 0 {
-		checked = s.Checked
-	}
-	stale := s.Failure != "" || lotChecked == 0 || now-lotChecked > 20*60
+	checked, stale := offerFreshness(s, now)
 	gift := isTrackedGift(item.ID)
-	groups := make(map[string]*itemOfferGroup)
-	if gift {
-		valid := make([]Sale, 0, len(s.Sales))
-		for _, x := range s.Sales {
-			if x.Variant != "?" && x.Amount > 0 && x.Price > 0 {
-				valid = append(valid, x)
-			}
-		}
-		p24 := partition(valid, now-day, now)
-		p7 := partition(valid, now-7*day, now)
-		st24, st7 := statistics(p24), statistics(p7)
-		target := OfferTarget{Sales24: st24.Count, Sales7: st7.Count}
-		switch {
-		case st24.Count >= 3 && safePrice(st24.Median):
-			target.Median, target.Basis = st24.Median, "24ч"
-		case st7.Count >= 3 && safePrice(st7.Median):
-			target.Median, target.Basis = st7.Median, "7д"
-		}
-		groups[""] = &itemOfferGroup{sales: valid, target: target}
-	} else {
-		for key, sales := range saleGroups(s.Sales) {
-			p24 := partition(sales, now-day, now)
-			p7 := partition(sales, now-7*day, now)
-			st24, st7 := statistics(p24), statistics(p7)
-			target := OfferTarget{Sales24: st24.Count, Sales7: st7.Count}
-			switch {
-			case st24.Count >= 3 && safePrice(st24.Median):
-				target.Median, target.Basis = st24.Median, "24ч"
-			case st7.Count >= 3 && safePrice(st7.Median):
-				target.Median, target.Basis = st7.Median, "7д"
-			}
-			groups[key] = &itemOfferGroup{sales: sales, target: target}
-		}
+	if !gift && len(s.Lots) == 0 {
+		return nil, nil
 	}
-	for _, lot := range s.Lots {
-		if lot.End <= now || lot.Price <= 0 || lot.Amount <= 0 || lot.Variant == "?" {
+	groups := make(map[string]*itemOfferGroup)
+	get := func(variant string, amount int64) *itemOfferGroup {
+		key := ""
+		if !gift {
+			key = bucket(variant, amount)
+		}
+		if groups[key] == nil {
+			groups[key] = &itemOfferGroup{}
+		}
+		return groups[key]
+	}
+	// Gift medians are per unit across all packs. Competing asks and
+	// navigation to the auction still use the actual variant and pack.
+	competitors := map[string]competingAsks{}
+	valid := func(l Lot) bool { return l.End > now && l.Price > 0 && l.Amount > 0 && l.Variant != "?" }
+	for _, l := range s.Lots {
+		if !valid(l) {
 			continue
 		}
-		key := bucket(lot.Variant, lot.Amount)
-		if gift {
-			key = ""
+		g := get(l.Variant, l.Amount)
+		g.target.Offers++
+		if g.target.Ask == 0 || l.Unit() < g.target.Ask {
+			g.target.Ask = l.Unit()
 		}
-		g := groups[key]
-		if g == nil {
-			g = &itemOfferGroup{}
-			groups[key] = g
-		}
-		g.lots = append(g.lots, lot)
-		if g.target.Ask == 0 || lot.Unit() < g.target.Ask {
-			g.target.Ask = lot.Unit()
-		}
+		k := bucket(l.Variant, l.Amount)
+		asks := competitors[k]
+		asks.add(l.Unit())
+		competitors[k] = asks
 	}
-	if len(groups) == 0 {
-		return nil
+	for _, sale := range s.Sales {
+		if sale.Time <= now-7*day || sale.Time > now {
+			continue
+		}
+		if gift {
+			get("", 0).addSale(sale, now)
+			continue
+		}
+		if g := groups[bucket(sale.Variant, sale.Amount)]; g != nil {
+			g.addSale(sale, now)
+		}
 	}
 	for _, g := range groups {
-		g.target.Offers = len(g.lots)
+		g.price()
+	}
+	var pooled *OfferTarget
+	if gift {
+		pooled = &get("", 0).target
 	}
 	out := make([]ItemOffer, 0, len(s.Lots))
-	for i, lot := range s.Lots {
-		if lot.End <= now || lot.Price <= 0 || lot.Amount <= 0 || lot.Variant == "?" {
+	seq := lotSequence{}
+	for _, lot := range s.Lots {
+		if !valid(lot) {
 			continue
 		}
-		key := bucket(lot.Variant, lot.Amount)
-		if gift {
-			key = ""
-		}
-		g := groups[key]
-		if g == nil || len(g.lots) == 0 {
-			continue
-		}
+		g := get(lot.Variant, lot.Amount)
 		unit := lot.Unit()
-		above24, above7 := 0, 0
-		for _, sale := range partition(g.sales, now-day, now) {
-			if sale.Unit() >= unit-1e-9 {
-				above24++
-			}
-		}
-		for _, sale := range partition(g.sales, now-7*day, now) {
-			if sale.Unit() >= unit-1e-9 {
-				above7++
-			}
-		}
 		rank, quality := -1, ""
 		if r, q := artifactQuality(lot.Variant); q != "" && r >= 0 {
 			rank, quality = r, q
 		}
+		key := bucket(lot.Variant, lot.Amount)
+		target := g.target
+		target.Rival = competitors[key].other(unit)
 		out = append(out, ItemOffer{
-			Key:         fmt.Sprintf("%s|%s|%d|%d|%d|%d|%d", item.ID, lot.Variant, lot.Start, lot.End, lot.Amount, lot.Price, i),
-			RowKey:      keyFor(item.ID, key),
-			ID:          item.ID,
-			Name:        item.Name,
-			Cat:         item.Cat,
-			Variant:     lot.Variant,
-			Quality:     quality,
-			QualityRank: rank,
-			Amount:      lot.Amount,
-			Price:       lot.Price,
-			Unit:        unit,
-			Start:       lot.Start,
-			End:         lot.End,
-			Checked:     checked,
-			Stale:       stale,
-			Above24:     above24,
-			Above7:      above7,
-			Target:      g.target,
+			Key: seq.key(item.ID, lot), RowKey: keyFor(item.ID, key), ID: item.ID, Name: item.Name, Cat: item.Cat,
+			Variant: lot.Variant, Quality: quality, QualityRank: rank, Amount: lot.Amount, Price: lot.Price,
+			Unit: unit, Start: lot.Start, End: lot.End, Checked: checked, Stale: stale, Partial: s.LotsPartial,
+			Above24: atOrAbove(g.prices24, unit), Above7: atOrAbove(g.prices7, unit), Target: target,
 		})
 	}
-	return out
+	return out, pooled
 }
 
 func sortItemOffers(out []ItemOffer) {

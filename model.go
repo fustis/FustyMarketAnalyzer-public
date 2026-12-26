@@ -133,6 +133,10 @@ type Event struct {
 	Amount, At, Total            int64
 }
 type Trade struct {
+	// StressGain is the net result at the lower quartile of same-pack sales,
+	// capped by the actual exit ask. It is not a guaranteed sale price.
+	StressGain, StressGross                   int64
+	Best                                      bool
 	BuyLimit                                  int64
 	Qualifies                                 bool
 	SoldAtTarget, RecentAtTarget, RecentSales int
@@ -142,6 +146,7 @@ type Trade struct {
 	Start, End                                int64
 }
 type Trend struct {
+	MedianError, Rebound                         float64
 	Reference, Latest, ModelError, BaselineError float64
 	Direction, Why                               string
 	Window                                       int64
@@ -150,6 +155,8 @@ type Trend struct {
 	Trials, Hits                                 int
 }
 type Row struct {
+	QuoteUntil                                                                       int64
+	Scenario                                                                         *ResaleScenario `json:",omitempty"`
 	DayNight                                                                         DayNight
 	Pack                                                                             int64
 	ID, Name, Cat, Key, Variant                                                      string

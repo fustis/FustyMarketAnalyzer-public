@@ -6,7 +6,7 @@ import worker, { resetCaches } from "../src/index.js";
 const latest = {
   version: 1,
   region: "RU",
-  generated_at: 1797954000,
+  generated_at: Math.floor(Date.now() / 1000),
   summary: { total: 10, checked: 10, active: 3, paused: false, warning: "" },
   items: [
     {
@@ -22,7 +22,8 @@ const latest = {
       variant: "Кач. 3 · +0", ask: 1250000, median: 1524000, mean: 1500000, sales: 30,
       hours: 12, offers: 6, stock: 12, change_pct: -18, stale: false,
       trend: { direction: "up", change_pct: -25, target: 1400000, projected_pct: 6, trials: 2, hits: 1, why: "оценка" },
-      trade: { qualifies: true, gain: 9235, roi: 12, cost: 100000, gross: 114985, qty: 10, resell: 11498.5, sold_at_target: 5, recent_at_target: 5 },
+      quote_until: Math.floor(Date.now() / 1000) + 3600,
+      trade: { best: true, stress_gain: 3000, qualifies: true, gain: 9235, roi: 12, cost: 100000, gross: 114985, qty: 10, resell: 11498.5, sold_at_target: 5, recent_at_target: 5 },
     },
     {
       key: "magma|Кач. 3 · +0#1", id: "magma", name: "Магма <тест>", pack: 1,
@@ -72,7 +73,7 @@ function mockFetch(state) {
     if (u.startsWith("https://raw.githubusercontent.com/")) {
       const pathname = new URL(u).pathname;
       if (pathname.endsWith("/latest.json")) {
-        return new Response(JSON.stringify(latest), { status: 200, headers: { "Content-Type": "application/json" } });
+        return new Response(JSON.stringify(state.latest || latest), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       if (pathname.endsWith("/app-sync.json.gz")) {
         return new Response(gzBytes, { status: 200 });
@@ -95,7 +96,7 @@ function mockFetch(state) {
       if (state.watchlist) {
         const accept = String((init.headers || {}).Accept || (init.headers || {}).accept || "");
         if (accept.includes("raw")) return new Response(JSON.stringify(state.watchlist), { status: 200 });
-        return new Response(JSON.stringify({ sha: "abc" }), { status: 200 });
+        return new Response(JSON.stringify({ sha: "abc", content: Buffer.from(JSON.stringify(state.watchlist)).toString("base64") }), { status: 200 });
       }
       return new Response("not found", { status: 404 });
     }
@@ -557,4 +558,123 @@ test("/start and /app include a Mini App button", async () => {
   await worker.fetch(tgUpdate("/app"), env);
   const kb2 = state.sent[1].reply_markup?.inline_keyboard?.[0]?.[0];
   assert.equal(kb2.web_app.url, kb.web_app.url);
+});
+
+test("old, empty and paused publications cannot stop collection or replace good prices", async () => {
+  const state = setup();
+  const e = { ...env, MARKET_KV: state.kv };
+  const now = Math.floor(Date.now()/1000);
+  assert.equal((await worker.fetch(publishRequest(latest), e)).status, 200);
+  const old = state.kv.store.get("latest_pushed");
+  for (const bad of [
+    { ...latest, generated_at: now-600 },
+    { ...latest, generated_at: now+300 },
+    { ...latest, summary: { paused: true } },
+    { ...latest, summary: { last_success: now-400 } },
+    { ...latest, items: [] },
+    { ...latest, items: [{ ...latest.items[0], history_as_of: now-1500, lots_as_of: now }] },
+    { ...latest, items: [{ ...latest.items[0], quote_until: now-5 }] },
+  ]) {
+    assert.equal((await worker.fetch(publishRequest(bad), e)).status, 409);
+    assert.deepEqual(state.kv.store.get("latest_pushed"), old);
+  }
+  old.value = JSON.stringify({ ...latest, generated_at: now-400 });
+  await worker.scheduled({}, e);
+  assert.equal(state.dispatches.length, 1);
+});
+
+test("laptop to cloud transition does not rewind or keep expired prices", async () => {
+  const state = setup();
+  const e = { ...env, MARKET_KV: state.kv };
+  const now = Math.floor(Date.now() / 1000);
+  const init = await makeInitData(777, env.TELEGRAM_BOT_TOKEN);
+  const data = async () => {
+    resetCaches();
+    const res = await worker.fetch(new Request("https://bot.example/api/miniapp/data", {
+      headers: { "X-Telegram-Init-Data": init },
+    }), e);
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const daily = { day: 45, day_sales: 23, night: 54, night_sales: 10, buy: "day" };
+  const scenario = { cost: 450, gain: 60, gross: 537 };
+  const laptop = { ...latest, generated_at: now-210, items: [
+    { ...latest.items[0], day_night: daily, scenario, quote_until: now+400 },
+    { ...latest.items[1], quote_until: now-10 },
+    { ...latest.items[2], lots_as_of: now-1300 },
+  ] };
+  await state.kv.put("latest_pushed", JSON.stringify(laptop), { metadata: { generated_at: now-210, pushed_at: now-210 } });
+  state.latest = { ...latest, generated_at: now-700 };
+  const early = await data();
+  assert.equal(early.source,"laptop");
+  assert.equal(early.items.length,1);
+  assert.equal(early.hidden_stale,2);
+  assert.deepEqual(early.items[0].day_night,daily);
+  assert.deepEqual(early.items[0].scenario,scenario);
+  state.latest = { ...latest, generated_at: now-3 };
+  assert.equal((await data()).source,"cloud");
+  state.latest.generated_at = now-3900;
+  state.kv.store.clear();
+  assert.equal((await data()).items.length,0);
+  await worker.fetch(tgUpdate("/top"), e);
+  assert.doesNotMatch(state.sent[0].text,/Выгодные лоты|Магма/);
+});
+
+test("price lookup selects the pack, reports day and night, and only replies to the owner in the configured chat", async () => {
+  const state = setup();
+  state.latest = structuredClone(latest);
+  state.latest.items[1].day_night = { day: 120, night: 94, day_sales: 12, night_sales: 34, enough: true, cost: 1000, gross: 1200, gain: 140, roi: 14, buy: "night" };
+  await worker.fetch(tgUpdate("/price Магма ×10", 123, 777), env);
+  await worker.fetch(tgUpdate("/price Магма ×10", 777, 123), env);
+  assert.equal(state.sent.length,0);
+  await worker.fetch(tgUpdate("/price Магма ×10"), env);
+  assert.match(state.sent[0].text,/Ночь → день/);
+  assert.match(state.sent[0].text,/Предварительный прогноз/);
+  await worker.fetch(tgUpdate("/help"),env);
+  assert.doesNotMatch(state.sent[1].text,/<название/);
+  await worker.fetch(tgUpdate("/watch Магма"),env);
+  assert.deepEqual(state.watchlist,["magma"]);
+  await worker.fetch(tgUpdate("/watch Магма"),env);
+  assert.equal(state.puts.length,1);
+});
+
+test("top only ranks liquid lots with confirmed demand and time left", async () => {
+  const state = setup();
+  const item = latest.items[1];
+  state.latest = { ...latest,items:[
+    { ...item, name:"Надёжный", trade:{ ...item.trade,stress_gain: 5000 } },
+    { ...item, name:"Тонкий", trade:{ ...item.trade,stress_gain: -300, gain: 88888 } },
+    { ...item, name:"Уходит", quote_until:Math.floor(Date.now()/1000)+15 },
+    { ...item, name:"Частичный", partial_lots:true },
+    { ...item, name:"Вне бюджета", trade:{ ...item.trade,qualifies:false } },
+  ]};
+  await worker.fetch(tgUpdate("/top"),env);
+  const section=state.sent[0].text.split("Выгодные лоты")[1];
+  assert.match(section,/Надёжный[\s\S]+Тонкий/);
+  assert.doesNotMatch(section,/Уходит|Частичный|Вне бюджета/);
+});
+
+test("favorites retry a concurrent edit and never silently truncate a full list", async () => {
+  const state=setup();
+  state.watchlist=["other"];
+  const original=globalThis.fetch;
+  let conflict=true;
+  globalThis.fetch=async (url,init)=>{
+    if (conflict&&init?.method==="PUT"){
+      conflict=false;
+      state.watchlist.push("other-device");
+      return new Response("conflict",{status:409});
+    }
+    return original(url,init);
+  };
+  const init=await makeInitData(777,env.TELEGRAM_BOT_TOKEN);
+  const edit=(id,on)=>worker.fetch(new Request("https://bot.example/api/miniapp/watch",{
+    method:"POST",headers:{"X-Telegram-Init-Data":init,"Content-Type":"application/json"},body:JSON.stringify({id,on})
+  }),env);
+  assert.equal((await edit("m22k",true)).status,200);
+  assert.deepEqual(state.watchlist,["other","other-device","m22k"]);
+  state.watchlist=Array.from({length:200},(_,i)=>"s"+i);
+  assert.equal((await edit("m22k",true)).status,409);
+  assert.equal(state.puts.length,1);
+  assert.equal(state.watchlist.length,200);
 });

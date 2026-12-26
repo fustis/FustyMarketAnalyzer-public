@@ -3,9 +3,56 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestFrozenSourceInvalidatesOffersAndThenRecovers(t *testing.T) {
+	a := testApp(t)
+	const host = "127.0.0.1:48751"
+	router := a.handler(host, false, func() {})
+	check := func(frozen bool) {
+		t.Helper()
+		get := httptest.NewRequest("GET", "http://"+host+"/api/item-offers", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, get)
+		var payload struct{ Offers []ItemOffer }
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil || len(payload.Offers) == 0 {
+			t.Fatal("missing offers", err)
+		}
+		for _, o := range payload.Offers {
+			if o.Stale != frozen {
+				t.Fatalf("cached price stale=%v, expected %v", o.Stale, frozen)
+			}
+		}
+	}
+	check(false)
+	a.newestSale = timestamp() - staleFeedAfter - 1
+	check(true)
+	a.newestSale = timestamp()
+	check(false)
+}
+
+func TestExpiringQuoteDropsOutWithoutChangingStoredTrade(t *testing.T) {
+	a := testApp(t)
+	m := a.status["y3nmw"]
+	now := timestamp()
+	r := m.rows[0]
+	r.QuoteUntil = now + 50
+	r.Trade = &Trade{Best: true}
+	m.rows = []Row{r}
+	if st := a.state(); len(st.Rows) != 1 || st.Rows[0].Trade.Best || !r.Trade.Best {
+		t.Fatal("expiring trade still recommended or cached trade mutated")
+	}
+	m.rows[0].QuoteUntil = now
+	if st := a.state(); len(st.Rows) != 0 || st.Active != 0 {
+		t.Fatal("expired quote still visible")
+	}
+	if _, err := a.detail(r.Key, day); err == nil {
+		t.Fatal("expired quote still actionable")
+	}
+}
 
 func staleContentFixture(now, age int64) Snapshot {
 	s := fixture(now)

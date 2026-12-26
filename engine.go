@@ -19,6 +19,7 @@ type meta struct {
 	rows                                       []Row
 }
 type App struct {
+	settingsRevision       uint64
 	mu                     sync.RWMutex
 	db                     *Storage
 	src                    *Source
@@ -46,6 +47,9 @@ type App struct {
 	cancelFetch            context.CancelFunc
 	artifactOfferCache     responseCache
 	itemOfferCache         responseCache
+	artifactIndex          offerIndex[artifactPage]
+	itemIndex              offerIndex[itemPage]
+	artifactTrackRegion    string
 	artifactTrackMu        sync.Mutex
 	artifactOfferSeen      map[string]trackedArtifactOffer
 	artifactOfferGone      map[string]trackedArtifactGone
@@ -143,6 +147,7 @@ func (a *App) configure(c Config) error {
 	}
 	old := a.cfg
 	a.cfg = c
+	a.settingsRevision++
 	a.changes++
 	a.dropOffersCache()
 	if old.Region != c.Region {
@@ -207,19 +212,46 @@ func (a *App) close() {
 	_ = a.db.checkpoint()
 	a.db.db.Close()
 }
+
+// Keep API reads and the collector responsive while aging hundreds of
+// rows. Publish each refresh only if no worker or settings change won the
+// race while that snapshot was being priced.
 func (a *App) age() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := timestamp()
+	type job struct {
+		item Item
+		slot *meta
+	}
+	a.mu.RLock()
+	cfg, rev, now := a.cfg, a.settingsRevision, timestamp()
+	jobs := make([]job, 0, len(a.status))
 	for id, m := range a.status {
-		if len(m.rows) == 0 || m.busy {
-			continue
-		}
-		if s, err := a.db.one(a.cfg.Region, id); err == nil {
-			m.rows = rowsFor(s, a.items[id], a.cfg, now)
+		if len(m.rows) > 0 && !m.busy {
+			jobs = append(jobs, job{a.items[id], m})
 		}
 	}
+	a.mu.RUnlock()
+	for _, j := range jobs {
+		if a.ctx.Err() != nil {
+			return
+		}
+		s, err := a.db.one(cfg.Region, j.item.ID)
+		if err != nil {
+			continue
+		}
+		rows := rowsFor(s, j.item, cfg, now)
+		a.mu.Lock()
+		if rev != a.settingsRevision {
+			a.mu.Unlock()
+			return
+		}
+		if m := a.status[j.item.ID]; m == j.slot && !m.busy {
+			m.rows = rows
+		}
+		a.mu.Unlock()
+	}
+	a.mu.Lock()
 	a.changes++
+	a.mu.Unlock()
 }
 
 type task struct {
@@ -255,8 +287,13 @@ func (a *App) take() (task, bool) {
 			unverified++
 		}
 		if m.priority {
-			manual = it
-			break
+			if manual == nil || it.ID == a.focus {
+				manual = it
+			}
+			if it.ID == a.focus {
+				break
+			}
+			continue
 		}
 		if m.due > now {
 			continue
@@ -408,6 +445,10 @@ func (a *App) work(t task) {
 		fmt.Fprintf(os.Stderr, "snapshot %s: %v\n", t.item.ID, err)
 		a.mu.Lock()
 		t.slot.busy = false
+		if t.ctx.Err() != nil || t.cfg.Region != a.cfg.Region || a.status[t.item.ID] != t.slot {
+			a.mu.Unlock()
+			return
+		}
 		a.warning = "Не удалось прочитать локальную базу"
 		a.lastError = now
 		// One unreadable item must not cancel the whole batch. Keep its rows
@@ -675,8 +716,21 @@ func (a *App) state() State {
 				st.Stale++
 				continue
 			}
-			st.Active++
-			st.Rows = append(st.Rows, m.rows...)
+			before := len(st.Rows)
+			for _, r := range m.rows {
+				if r.QuoteUntil > 0 && r.QuoteUntil <= st.Now {
+					continue
+				}
+				if r.Trade != nil && r.Trade.Best && r.QuoteUntil <= st.Now+60 {
+					trade := *r.Trade
+					trade.Best = false
+					r.Trade = &trade
+				}
+				st.Rows = append(st.Rows, r)
+			}
+			if len(st.Rows) > before {
+				st.Active++
+			}
 		}
 	}
 	sort.Slice(st.Rows, func(i, j int) bool {
@@ -702,7 +756,7 @@ func (a *App) detail(key string, span int64) (Detail, error) {
 	var row Row
 	if ok {
 		for _, r := range m.rows {
-			if r.Key == key && !r.Stale && timestamp()-min(r.LotsAsOf, r.HistoryAsOf) <= 20*60 {
+			if r.Key == key && !r.Stale && !a.feedStale(timestamp()) && (r.QuoteUntil == 0 || r.QuoteUntil > timestamp()) && timestamp()-min(r.LotsAsOf, r.HistoryAsOf) <= staleFeedAfter {
 				row = r
 				break
 			}

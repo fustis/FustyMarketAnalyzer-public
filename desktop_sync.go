@@ -121,7 +121,7 @@ func (a *App) pushLoop(p cloudPush) {
 			if err == nil {
 				a.cloud.PushAt = timestamp()
 				a.cloud.PushError = ""
-			} else if a.cloud.PushError == "" {
+			} else {
 				a.cloud.PushError = err.Error()
 			}
 			a.mu.Unlock()
@@ -133,7 +133,13 @@ func (a *App) pushLoop(p cloudPush) {
 // pushLatest sends the current full-catalog snapshot to the Worker so that
 // Telegram and the Mini App see fresh prices without waiting for GitHub Actions.
 func (a *App) pushLatest(parent context.Context, p cloudPush) error {
-	body, err := json.Marshal(buildLatest(a.state(), timestamp()))
+	st := a.state()
+	// Never let an empty or frozen laptop snapshot suppress the fallback
+	// collector. A previous valid publication remains usable during a gap.
+	if len(st.Rows) == 0 || st.Paused || (st.LastSuccess > 0 && st.Now-st.LastSuccess > 180) || st.Cloud != nil && !st.Cloud.LocalReady {
+		return errors.New("нет свежих локальных цен, работает резервный сбор")
+	}
+	body, err := json.Marshal(buildLatest(st, st.Now))
 	if err != nil {
 		return errors.New("не удалось подготовить снимок")
 	}
@@ -253,6 +259,7 @@ func (a *App) applyCloud(b SyncBundle) error {
 		}
 	}
 	var newest, newestSale, newestLot int64
+	incoming := make([]Snapshot, 0, len(b.Snapshots))
 	for _, s := range b.Snapshots {
 		item, ok := a.items[s.ID]
 		if !ok || outdated(s, item) {
@@ -261,7 +268,14 @@ func (a *App) applyCloud(b SyncBundle) error {
 		if max(s.HistoryAsOf, s.LotsAsOf, s.Checked, s.LotChecked) > now+120 {
 			return errors.New("время данных облака опережает часы компьютера")
 		}
+		// Keep the in-flight task's slot. Replacing it would discard the
+		// local HTTP result, even on a manual check requested by the user.
+		if m := a.status[s.ID]; !a.cloudOnly && m != nil && (m.busy || m.priority) {
+			checked[s.ID] = 0
+			continue
+		}
 		s.normalize(now)
+		incoming = append(incoming, s)
 		if len(s.Sales) > 0 && s.Sales[0].Time > newestSale {
 			newestSale = s.Sales[0].Time
 		}
@@ -283,29 +297,19 @@ func (a *App) applyCloud(b SyncBundle) error {
 	if len(checked) == 0 {
 		return errors.New("в облаке нет предметов для выбранного региона")
 	}
-	if _, err := mergeWithEvents(a.db, b, now, a.cloudEvents); err != nil {
-		return errors.New("не удалось сохранить данные облака")
-	}
-	for id := range checked {
-		s, e := a.db.one(b.Region, id)
-		if e != nil {
-			return errors.New("не удалось прочитать данные облака")
-		}
-		item := a.items[id]
-		if s.ID == "" || outdated(s, item) {
-			continue
-		}
-		// A refresh of the same bundle must not cancel an in-flight local check.
-		old := a.status[id]
-		if old != nil && (old.busy || old.priority) && !a.cloudOnly && now-checked[id] > 20*60 {
-			continue
-		}
-		s.normalize(now)
-		m := metaFor(s, item, a.cfg, now)
-		if now-s.Checked > 20*60 && !m.skip {
+	b.Snapshots = incoming
+	changed, err := mergeWithEvents(a.db, b, now, a.cloudEvents, func(s Snapshot) {
+		m := metaFor(s, a.items[s.ID], a.cfg, now)
+		if now-s.Checked > staleFeedAfter && !m.skip {
 			m.verified = false
 		}
-		a.status[id] = m
+		a.status[s.ID] = m
+	})
+	if changed > 0 {
+		a.dropOffersCache()
+	}
+	if err != nil {
+		return errors.New("не удалось сохранить данные облака")
 	}
 	a.cloud.Region = b.Region
 	a.cloud.NewestLots = newest
@@ -316,7 +320,6 @@ func (a *App) applyCloud(b SyncBundle) error {
 	if newestLot > a.newestLot {
 		a.newestLot = newestLot
 	}
-	a.dropOffersCache()
 	return nil
 }
 

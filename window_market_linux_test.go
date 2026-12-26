@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -21,6 +22,11 @@ func TestWindowMarketFlows(t *testing.T) {
 	a := testApp(t)
 	s := fixture(timestamp() - 20)
 	s.ID = "401j"
+	for i := range s.Lots {
+		if s.Lots[i].Price == 8000 {
+			s.Lots[i].Price = 6500
+		}
+	}
 	for i, x := range s.Sales {
 		if !daytime(marketHour(x.Time)) {
 			s.Sales[i].Price = x.Price * 13 / 10
@@ -33,7 +39,7 @@ func TestWindowMarketFlows(t *testing.T) {
 	a.mu.Lock()
 	a.cloud.LastAttempt -= 10
 	a.mu.Unlock()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
 	result := make(chan string, 1)
 	script, e := files.ReadFile("web/app.js")
@@ -42,7 +48,12 @@ func TestWindowMarketFlows(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	handler := a.handler(srv.Listener.Addr().String(), false, cancel)
+	var itemCalls, artifactCalls atomic.Int32
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.URL.Path == "/api/item-offers" && itemCalls.Add(1) == 1) || (r.URL.Path == "/api/artifact-offers" && artifactCalls.Add(1) == 2) {
+			problem(w, 503, "Временный сбой")
+			return
+		}
 		switch r.URL.Path {
 		case "/app.js":
 			w.Header().Set("Content-Type", "application/javascript")
@@ -83,10 +94,10 @@ const marketFlowAssertions = `
  const find=(s)=>document.querySelector(s);
  const check=(v,why)=>{if(!v)throw Error(why)};
  const wait=async(f,why)=>{
-   for(let i=0;i<120;i++){if(f())return;await new Promise(r=>setTimeout(r,40))}
+   for(let i=0;i<190;i++){if(f())return;await new Promise(r=>setTimeout(r,40))}
    throw Error(why);
  };
- const view=async name=>{await new Promise(r=>setTimeout(r,200));await fetch('/test-view?name='+name)};
+ const capture=async name=>{await new Promise(r=>setTimeout(r,200));await fetch('/test-view?name='+name)};
  let result='ok';
  try{
   await wait(()=>D&&find('#dayNight .periodGrid')&&find('#chart svg'),'item detail');
@@ -94,21 +105,66 @@ const marketFlowAssertions = `
   check(!find('#dayNight').hidden&&find('#dayNight').innerText.includes('22:00'),'day and night panel');
   find('[data-book="sales"]').click();
   check(find('#bookdata .timeTag.sun')&&find('#bookdata .timeTag.moon'),'sale times');
-  await view('item');
+  await capture('item');
   find('[data-act="hours"]').click();
   check(document.querySelectorAll('#hourBars button').length===24,'hourly chart');
   find('[data-hour-mode="Median"]').click();
   find('[data-hour="22"]').click();
   check(find('#hourReadout').innerText.includes('22:00'),'hourly readout');
-  await view('hours');
+  await capture('hours');
   find('[data-act="comparePeriods"]').click();
   await wait(()=>viewIsPeriod(),'comparison table');
+  check(find('#tableSort').value==='gain'&&find('#tableSort [value="spread"]')&&find('#subtitle').innerText.includes('08:00'),'period sort and hours');
   find('#buyPeriod').value='day';
   find('#buyPeriod').dispatchEvent(new Event('change',{bubbles:true}));
   check(find('#page tbody tr')&&find('#page').innerText.includes('День → ночь'),'day filter');
-  await view('comparison');
+  await capture('comparison');
   find('[data-filter="all"]').click();
-  check(find('#periodFilters').hidden,'return to immediate resale');
+  check(find('#periodFilters').hidden&&!find('#tableSort [value="spread"]'),'return to immediate resale');
+  find('[data-filter="period"]').click();
+  check(viewIsPeriod()&&find('#buyPeriod').value==='any','period from tab');
+  find('[data-filter="best"]').click();
+  check(pageFilter==='best'&&find('#page tbody tr')&&find('#page').innerText.includes('Если дешевле'),'ranked trades');
+  const demo={amount:10,price:800,unit:80,end:S.Now+300};
+  const price={median:120,rival:110,sales_24:15,basis:'24ч'};
+  const net=offerEconomics(demo,price,5,7);
+  check(net.eligible&&net.gross===1090&&net.feeAmount===62&&net.net===228,'unit step and fixed pack expenses');
+  check(!offerEconomics({...demo,partial:true},price,5,7).eligible,'partial book');
+  check(!offerEconomics(demo,{...price,price_sales:1,capped:true},5,7).eligible,'one actual sale');
+  check(!offerEconomics(demo,{...price,kind:'upgrade'},5,7).eligible,'unknown upgrade cost');
+  const up=offerEconomics(demo,{...price,kind:'upgrade'},5,7,200);
+  check(up.net===28&&Math.abs(up.roi-2.8)<.001,'upgrade part of investment');
+  await capture('best');
+  find('[data-filter="items"]').click();
+  find('#itemView').value='lots';find('#itemView').dispatchEvent(new Event('change'));
+  await wait(()=>itemOfferError&&find('#offerStatus.hasError'),'network error indicator');
+  await wait(()=>!itemOfferError&&itemOfferRows?.length&&find('#itemOnly option[value="401j"]'),'poll and late options after initial error');
+  find('#itemView').value='summary';find('#itemView').dispatchEvent(new Event('change'));
+  const search=find('#tableQuery');
+  search.value='подарок';search.dispatchEvent(new Event('input'));
+  check(find('[data-item-id="j0gv7"]')&&find('[data-item-id="465r"]'),'both gifts');
+  await capture('gifts');
+  search.value='401j';search.dispatchEvent(new Event('input'));
+  find('[data-item-id="401j"]').click();
+  const pick=itemOfferRows.find(o=>o.id==='401j'&&o.amount===50&&o.price===10005);
+  check(pick&&itemView==='lots','choose exact lot');
+  const row=Array.from(document.querySelectorAll('tr[data-lot-key]')).find(el=>el.dataset.lotKey===pick.key);
+  check(row,'lot in table');
+  await capture('lots');
+  check(row.isConnected,'new item rows replaced before next refresh');
+  row.click();
+  check(view==='market','switch to market '+find('#toast').innerText);
+  await wait(()=>D?.Row.Key===pick.row_key&&!selectedOffer,'selected key '+key+' instead of '+pick.row_key);
+  check(D.Offers[selectedIndex()]?.Price===pick.price,'chosen lot '+manualLot+' '+selectedIndex()+' vs '+pick.price);
+  find('[data-nav="flip"]').click();
+  check(pageFilter==='best','default resale page');
+  find('[data-filter="offers"]').click();
+  await wait(()=>offerRows&&!offerLoading,'artifact offers');
+  await loadArtifactOffers(true,true);
+  check(offerError&&!find('#offerStatus').hidden&&offerRows,'retain rows on failure');
+  await wait(()=>!offerError&&!offerLoading,'poll after artifact failure');
+  find('[data-nav="signals"]').click();
+  check(find('#tableSort [value="error"]'),'signals filters');
   find('[data-nav="market"]').click();
   await wait(()=>!find('#content').hidden,'return to item');
   find('#statusButton').click();
@@ -119,6 +175,12 @@ const marketFlowAssertions = `
    await sync(true);
   }
   check(S.Cloud.Successes===2,'second cloud download');
+  close();
+  lastStateAt-=1250;
+  ageDisconnectedState();
+  check(!S.Rows.length&&itemOfferRows.every(o=>o.stale),'age disconnected prices');
+  await sync(true);
+  check(S.Rows.length>0,'recover after disconnect');
   function viewIsPeriod(){return pageFilter==='period'&&find('#page tbody tr')&&!find('#periodFilters').hidden}
  }catch(e){result=e.message+' at '+e.line}
  await fetch('/test-result?status='+encodeURIComponent(result));

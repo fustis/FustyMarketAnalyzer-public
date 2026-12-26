@@ -151,8 +151,8 @@ func TestGiftMedianPooledByUnitAcrossPacks(t *testing.T) {
 		if o.Target.Median != 11500 || o.Target.Basis != "24ч" || o.Target.Sales24 != 31 || o.Target.Offers != 2 || o.Target.Ask != 11400 {
 			t.Fatalf("gift target must use pooled unit median: %+v", o)
 		}
-		if o.RowKey != item.ID {
-			t.Fatalf("gift row key = %q, want %q", o.RowKey, item.ID)
+		if expected := keyFor(item.ID, bucket(o.Variant, o.Amount)); o.RowKey != expected {
+			t.Fatalf("gift row key = %q, want %q", o.RowKey, expected)
 		}
 	}
 	if offers[0].Above24 != 11 || offers[1].Above24 != 21 {

@@ -202,7 +202,33 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .chip{flex:0 0 auto;height:30px;padding:0 11px;border-radius:99px;font-size:12px;font-weight:500;border:1px solid var(--line);background:var(--layer);color:var(--soft)}
 .chip.active{background:#263021;color:var(--lime);border-color:#3f5735}
 .filterRow{display:flex;gap:8px;align-items:center}
-.filterRow .search{flex:1;height:36px}
+.filterRow .search{flex:1;min-width:0;height:36px}
+.filterRow .sortSel{max-width:49%;min-width:0;height:36px;text-overflow:ellipsis}
+.filterRow .search input{width:100%}
+.periodBox .pair{display:flex;justify-content:space-between;font-size:12.5px;line-height:1.55;gap:12px;padding:3px 0}
+.periodBox .pair>span{color:var(--soft)}
+.periodBox .pair>b{font-weight:550;white-space:nowrap}
+@media(max-width:600px){
+ .summary{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:5px}
+ .stat{min-width:0;padding:9px 7px}
+ .stat b{font-size:clamp(14px,4vw,18px)}
+ .stat span{font-size:10px;overflow-wrap:anywhere;white-space:normal}
+ .stat.up,.stat.down{display:none}
+ .mainNav{gap:9px;justify-content:space-between}
+ .mainNav button{font-size:clamp(11px,3.3vw,14px)}
+ .navBadge{padding:1px 4px;font-size:10px}
+ .pageControls .chips{flex-wrap:wrap}
+ .pageControls .chip{flex:1 0 auto;padding:7px 10px}
+ .periodChips .chip{font-size:11.5px;padding:7px 8px}
+ .dataLine{flex-wrap:wrap}
+}
+@media(max-width:359px){
+ .mainNav{gap:5px}
+ .stat:first-child b{font-size:12px}
+ .filterRow{flex-wrap:wrap}
+ .filterRow .sortSel{max-width:100%;width:100%}
+ .filterRow .search{flex-basis:100%}
+}
 .tableWrap{overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--layer);max-width:100%;-webkit-overflow-scrolling:touch}
 .dataTable{width:100%;border-collapse:separate;border-spacing:0;white-space:nowrap;font-size:12.5px}
 .dataTable th{position:sticky;top:0;background:#191d22;color:var(--muted);font-size:11px;font-weight:450;text-align:right;padding:10px 10px;border-bottom:1px solid var(--line);z-index:1}
@@ -229,6 +255,20 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 /* footer & toast */
 .foot{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:10.5px;padding:6px 2px 18px}
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#292e34;color:var(--text);border:1px solid #444d54;border-radius:10px;box-shadow:0 7px 30px #0006;padding:10px 16px;max-width:92vw;z-index:70;font-size:12.5px;text-align:center}
+.periodBox,.resaleCard{background:var(--layer);border:1px solid var(--line);border-radius:15px;padding:14px;min-width:0}
+.periodBox{margin:12px 0}
+.periodTiles,.resaleGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+.periodTiles>div{background:var(--field);padding:10px;border-radius:10px;display:grid;gap:6px;color:var(--soft);font-size:12px}
+.periodTiles strong{font-size:17px;overflow-wrap:anywhere}
+.periodTiles>div:first-child strong,.resaleCard .day{color:#ffd184}
+.periodTiles>div:last-child strong,.resaleCard .night{color:#afbfff}
+.periodChips{margin:10px 0}
+.resaleCard{display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:7px;line-height:1.35}
+.resaleCard .between{display:flex;flex-wrap:wrap;gap:6px 12px;justify-content:space-between;font-size:13px;align-items:baseline}
+.resaleCard strong{font-size:15px;flex:1;min-width:110px;overflow-wrap:anywhere}
+.resaleCard b{font-size:16px;flex:none}
+.resaleCard small{font-size:12px;color:var(--soft);overflow-wrap:anywhere}
+@media(max-width:680px){.resaleGrid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -365,7 +405,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     var ss = String(d.getUTCSeconds()).padStart(2, '0');
     return hh + ':' + mm + ':' + ss;
   }
-  function ageSeconds(ts) { return Math.max(0, Math.floor(Date.now() / 1000 - (Number(ts) || 0))); }
+  function serverNow() { return Math.floor(Date.now()/1000 + (state.clockOffset || 0)); }
+  function ageSeconds(ts) { return Math.max(0, serverNow() - (Number(ts) || 0)); }
   function ageText(ts) {
     var s = ageSeconds(ts);
     if (s < 5) return 'только что';
@@ -434,8 +475,11 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     query: '',
     list: 'all',
     sort: 'sales',
-    flip: 'buy',
-    flipSort: 'projected',
+    flip: 'best',
+    flipSort: 'safe',
+    period: 'any',
+    clockOffset: 0,
+    watchVersion: 0,
     art: 'all',
     artSort: 'upgrade',
     sig: 'all',
@@ -451,9 +495,38 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   };
 
   function items() { return (state.data && state.data.items) || []; }
+  function pruneExpired() {
+    if (!state.data) return false;
+    var now=serverNow(),generated=Number(state.data.generated_at);
+    var list=items(), next=[],changed=false;
+    list.forEach(function (item) {
+      var oldest=Math.min(generated,Number(item.lots_as_of || item.lot_checked || generated),Number(item.history_as_of || item.checked || generated));
+      var until=Number(item.quote_until || (item.trade && item.trade.end) || 0);
+      if (item.stale || !oldest || now-oldest>1200 || (until && until<=now)) {
+        state.data.hidden_stale=(state.data.hidden_stale||0)+1;
+        changed=true;
+        return;
+      }
+      if(item.trade && item.trade.best && until<=now+60) {item.trade.best=false;changed=true;}
+      next.push(item);
+    });
+    if(changed)state.data.items=next;
+    if(state.selected&&!findItem(state.selected)){
+      closeSheet();
+      state.selected=null;
+      toast('Лот больше не доступен. Данные обновлены.');
+    }
+    return changed;
+  }
+  async function apiFetch(url, options) {
+    var controller=new AbortController();
+    var timeout=setTimeout(function(){controller.abort();},15000);
+    try {return await fetch(url,Object.assign({},options,{signal:controller.signal}));}
+    finally {clearTimeout(timeout);}
+  }
   function cfg() { return (state.data && state.data.config) || {}; }
   function fee() { var f = Number(cfg().fee); return isFinite(f) && f > 0 ? f : 0; }
-  function minRoi() { var v = Number(cfg().min_roi); return v > 0 ? v : 10; }
+  function minRoi() { var v = Number(cfg().min_roi); return v >= 0 ? v : 10; }
   function favorites() { var f = cfg().favorites; return Array.isArray(f) ? f : []; }
   function isFavorite(id) { return favorites().indexOf(id) >= 0; }
   function findItem(key) {
@@ -466,6 +539,11 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     if (!q) return true;
     var tokens = q.split(' ').filter(Boolean);
     if (!tokens.length) return true;
+    var pack = q.match(/(?:^| )[xх×#] *(\\d+)$/);
+    if (pack) {
+      if (Number(item.pack) !== Number(pack[1])) return false;
+      tokens = q.slice(0, pack.index).split(' ').filter(Boolean);
+    }
     var qinfo = qualityInfo(item);
     var hay = norm([item.name, item.id, item.variant, qinfo ? qinfo.name : '', catLabel(item.category)].join(' '));
     for (var i = 0; i < tokens.length; i++) if (hay.indexOf(tokens[i]) < 0) return false;
@@ -474,12 +552,13 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   function buyIdea(item) {
     var t = item.trend || {};
     var ask = Number(item.ask) || 0, med = Number(item.median) || 0, target = Number(t.target) || 0;
-    return t.direction === 'up' && Number(t.projected_pct) >= 2 && ask > 0 && med > 0 && ask <= med && target * (1 - fee() / 100) > ask;
+    return resaleUseful(item) && t.direction === 'up' && Number(t.projected_pct) >= 2 && ask > 0 && ask <= med &&
+      item.scenario && item.scenario.gain > 0 && (!cfg().budget || item.scenario.cost <= cfg().budget);
   }
   function fallIdea(item) {
     var t = item.trend || {};
     var ask = Number(item.ask) || 0, target = Number(t.target) || 0;
-    return t.direction === 'down' && Number(t.projected_pct) <= -1.5 && ask > 0 && target < ask;
+    return resaleUseful(item) && t.direction === 'down' && Number(t.projected_pct) <= -1.5 && ask > 0 && target < ask;
   }
   function resaleUseful(item) {
     if (!item) return false;
@@ -487,11 +566,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     var ok = item.category === 'artefact' ? p >= 100000 : p >= 50000;
     return ok && (Number(item.sales) || 0) >= 5;
   }
-  function profitCount() {
-    return items().filter(function (x) {
-      return x && !x.stale && resaleUseful(x) && (buyIdea(x) || (x.trade && x.trade.qualifies));
-    }).length;
+  function bestOffer(x) {
+    return x && !x.stale && !x.partial_lots && x.trade && x.trade.best && x.trade.qualifies && x.quote_until > serverNow()+60;
   }
+  function profitCount() { return items().filter(bestOffer).length; }
   function byName(a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ru'); }
 
   function marketRows() {
@@ -519,18 +597,25 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   function flipNet(item) {
     var t = item.trend || {};
     var ask = Number(item.ask) || 0, target = Number(t.target) || 0;
-    var buy = state.flip !== 'fall';
-    var net = buy ? target * (1 - fee() / 100) - ask : target - ask;
-    return { net: net, pct: ask > 0 ? 100 * net / ask : NaN };
+    if (state.flip === 'buy' && item.scenario) return { net: item.scenario.gain, pct: item.scenario.roi };
+    return { net: Math.round((target-ask)*item.pack), pct: ask > 0 ? 100*(target-ask)/ask : NaN };
   }
   function flipRows() {
     var rows = items().filter(function (x) { return x && !x.stale && queryMatch(x); });
-    if (state.flip === 'buy') rows = rows.filter(buyIdea);
+    if (state.flip === 'best') rows = rows.filter(bestOffer);
+    else if (state.flip === 'period') rows = rows.filter(function (x) { return x.day_night && (state.period === 'any' || state.period === x.day_night.buy); });
+    else if (state.flip === 'buy') rows = rows.filter(buyIdea);
     else if (state.flip === 'fall') rows = rows.filter(fallIdea);
     else if (state.flip === 'profit') rows = rows.filter(function (x) { return x.trade && x.trade.qualifies && Number(x.trade.gain) > 0; });
     else rows = rows.filter(function (x) { return x.trade && isFinite(Number(x.trade.gain)); });
     var s = state.flipSort;
     rows.sort(function (a, b) {
+      if (state.flip === 'period') {
+        var da = a.day_night, db = b.day_night;
+        function value(p) { return p.enough && p.buy && p.gross ? (Number(p[s]) || 0) : -1e20; }
+        return value(db)-value(da) || b.sales-a.sales || byName(a,b);
+      }
+      if (s === 'safe') return b.trade.stress_gain-a.trade.stress_gain || b.trade.gain-a.trade.gain || b.trade.recent_at_target-a.trade.recent_at_target || a.key.localeCompare(b.key);
       if (state.flip === 'buy' || state.flip === 'fall') {
         var pa = Number((a.trend || {}).projected_pct) || 0, pb = Number((b.trend || {}).projected_pct) || 0;
         if (s === 'potential') {
@@ -541,9 +626,9 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
           var na = flipNet(a).net, nb = flipNet(b).net;
           return state.flip === 'buy' ? (nb - na) : (na - nb);
         }
-        if (s === 'cost') return (Number(a.ask) || 0) - (Number(b.ask) || 0);
+        if (s === 'cost') return a.ask*a.pack - b.ask*b.pack;
         if (s === 'demand') return (Number(b.sales) || 0) - (Number(a.sales) || 0) || byName(a, b);
-        return state.flip === 'buy' ? (pb - pa) : (pa - pb);
+        return Number(b.trend.trials>=4)-Number(a.trend.trials>=4) || (state.flip === 'buy' ? (pb - pa) : (pa - pb));
       }
       var ta = a.trade || {}, tb = b.trade || {};
       if (s === 'cost') return (Number(ta.cost) || 0) - (Number(tb.cost) || 0);
@@ -599,7 +684,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     var s = (state.data && state.data.summary) || {};
     var checked = s.checked != null ? s.checked : list.length;
     var total = s.total != null ? s.total : '—';
-    var active = s.active != null ? s.active : list.length;
+    var active = new Set(list.map(function(x){return x.id;})).size;
     var profit = profitCount();
     var up = list.filter(function (x) { return Number(x.change_pct) > 0 || (x.trend && x.trend.direction === 'up'); }).length;
     var down = list.filter(function (x) { return Number(x.change_pct) < 0 || (x.trend && x.trend.direction === 'down'); }).length;
@@ -620,7 +705,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     var notice = document.getElementById('notice');
     var s = state.data.summary || {};
     var text = '';
-    if (s.warning) text = String(s.warning);
+    if (!items().length && state.data.hidden_stale) text = 'Цены устарели. Ждём новую проверку. Выгодные лоты скрыты.';
+    else if (s.warning) text = String(s.warning);
     else if (s.paused) text = 'Сбор данных приостановлен.';
     if (text) { notice.textContent = text; notice.hidden = false; } else { notice.hidden = true; }
   }
@@ -685,6 +771,11 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     var label = dir === 'up' ? 'Возможен рост' : 'Возможно снижение';
     var html = '<div class="signalBox"><div class="signalTop"><span class="badge ' + dir + '">' + icon(dir) + esc(label) + '</span><b class="' + (dir === 'up' ? 'plus' : 'minus') + '">' + pct(tr.projected_pct) + '</b></div>';
     html += '<div class="signalGrid"><span>Цель <b>' + rub(tr.target) + '</b>/шт</span><span>Горизонт <b>' + duration(tr.window) + '</b></span><span>Проверок <b>' + fmt(tr.trials || 0, 0) + '</b></span><span>Совпадений <b>' + fmt(tr.hits || 0, 0) + '</b></span></div>';
+    if (tr.trials > 0 && isFinite(tr.model_error)) {
+      html += '<div class="signalWhy">Средняя ошибка ' + fmt(tr.model_error,1) + '% · при неизменной цене ' + fmt(tr.baseline_error,1) + '%</div>';
+    }
+    if (tr.trials < 4) html += '<span class="warnChip">Мало проверок</span>';
+    if (item.scenario) html += '<div class="signalWhy">Выставить лот за ' + rub(item.scenario.gross) + ' · после затрат ' + signedRub(item.scenario.gain) + '</div>';
     if (tr.why) html += '<div class="signalWhy">' + esc(tr.why) + '</div>';
     html += '</div>';
     return html;
@@ -702,7 +793,9 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       html += '<div class="pairs">';
       html += pairHtml('Купить лот', rub(t.cost));
       html += pairHtml('Продать лот', rub(t.gross) + (Number(t.qty) > 1 ? ' · ' + fmt(t.qty, 0) + ' шт' : ''));
-      html += pairHtml('Комиссия', rub(t.fee));
+      html += pairHtml('Комиссия и расходы', rub(t.fee));
+      if (t.buy_limit) html += pairHtml('Предел выкупа', rub(t.buy_limit));
+      if (t.stress_gross) html += pairHtml('При продаже за ' + rub(t.stress_gross), signedRub(t.stress_gain));
       html += pairHtml('Чистыми после комиссии', '<b class="' + (gain >= 0 ? 'plus' : 'minus') + '">' + signedRub(gain) + '</b>');
       html += pairHtml('Доходность', '<b class="' + (roi >= 0 ? 'plus' : 'minus') + '">' + pct(roi) + '</b>');
       if (Number(t.recent_at_target)) html += pairHtml('Сделок по цене цели', fmt(t.recent_at_target, 0) + ' из ' + fmt(t.recent_sales || 0, 0));
@@ -740,6 +833,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     h += '</div>';
     h += '<div class="extraLine">Диапазон цен: ' + rub(item.min) + ' — ' + rub(item.max) + ' · часов активности: ' + fmt(item.hours || 0, 0) + (isFavorite(item.id) ? '' : '') + '</div>';
     h += sparkHtml(item.chart);
+    h += periodsHtml(item.day_night);
     h += signalHtml(item);
     h += tradeHtml(item);
     h += itemFoot(item);
@@ -798,11 +892,62 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     return '<div class="tableWrap"><table class="dataTable"><thead><tr>' + head.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
   }
 
+  function periodPrice(p, side) {
+    return p && p[side+'_sales'] ? rub(p[side]) : '—';
+  }
+  function periodDirection(p) {
+    return p.buy === 'day' ? 'День → ночь' : p.buy === 'night' ? 'Ночь → день' : (p.day_sales && p.night_sales ? 'Цены равны' : 'Мало данных');
+  }
+  function periodResult(p) { return !!(p.enough && p.buy && p.gross > 0); }
+  function periodsHtml(p) {
+    if (!p) return '';
+    var html='<section class="periodBox"><div class="between small"><b>День и ночь</b><span>7 суток · МСК · за шт.</span></div>'
+      +'<div class="periodTiles"><div><span>День · 08–22</span><strong>'+periodPrice(p,'day')+'</strong><span>Сделок '+fmt(p.day_sales,0)+'</span></div>'
+      +'<div><span>Ночь · 22–08</span><strong>'+periodPrice(p,'night')+'</strong><span>Сделок '+fmt(p.night_sales,0)+'</span></div></div>';
+    html+=pairHtml(periodDirection(p),p.buy?pct(p.spread):'—');
+    if(periodResult(p)){
+      html+=pairHtml('Предел выкупа лота',rub(p.buy_limit));
+      html+=pairHtml('Если купить сейчас за '+rub(p.cost),'<b class="'+(p.gain>0?'plus':'minus')+'">'+signedRub(p.gain)+'</b>');
+      html+='<div class="signalWhy">Продажа за '+rub(p.gross)+' по более высокой медиане с учётом шага. Прибыль после затрат за весь лот.</div>';
+    }else if(!p.enough){html+='<div class="signalWhy">Пока мало сделок для расчёта.</div>';}
+    if(p.paired)html+=pairHtml('Совпало по парам дня и ночи',fmt(p.matches,0)+' из '+fmt(p.paired,0));
+    if(p.partial)html+='<span class="warnChip">Часть истории</span>';
+    return html+'</section>';
+  }
+  function resaleCards(rows) {
+    var period=state.flip==='period';
+    var shown=rows.slice(0,state.pageLimit);
+    var html=period?'<div class="chips periodChips">'+[['any','Все'],['day','Дешевле днём'],['night','Дешевле ночью']].map(function(z){
+      return '<button class="chip'+(state.period===z[0]?' active':'')+'" data-period="'+z[0]+'">'+z[1]+'</button>';
+    }).join('')+'</div><p class="pageSub">Медианы за штуку за 7 суток по МСК. День с 08:00 до 22:00.</p>':'<p class="pageSub">По цене выхода или дороже продано от трёх пачек за сутки, из них хотя бы одна за 2 часа. Учитываем комиссию и расходы.</p>';
+    if(!rows.length)return html+'<div class="empty">'+(period?'Нет подходящих данных за день и ночь.':'Сейчас нет лотов с подтверждённым спросом по твоей цели.')+'</div>';
+    html+='<div class="resaleGrid">'+shown.map(function(item){
+      var p=item.day_night,t=item.trade;
+      var ok=period?periodResult(p):true;
+      var gain=period?p.gain:t.gain;
+      var gainText=ok?signedRub(gain):'—';
+      var html='<button type="button" class="resaleCard" data-key="'+esc(item.key)+'"><span class="between"><strong>'+esc(item.name)+'</strong><b class="'+(ok&&gain>0?'plus':ok&&gain<0?'minus':'')+'">'+gainText+'</b></span>'
+       +'<small>×'+fmt(item.pack||1,0)+(item.variant?' · '+esc(item.variant):'')+'</small>';
+      if(period){
+        html+='<span class="between"><span class="day">День '+periodPrice(p,'day')+'</span><span class="night">Ночь '+periodPrice(p,'night')+'</span></span>';
+        html+='<small>'+periodDirection(p)+(p.partial?' · часть истории':'')+(p.enough?'':' · мало сделок')+'</small>';
+      }else{
+        html+='<span class="between"><span>Купить '+rub(t.cost)+'</span><span>Продать '+rub(t.gross)+'</span></span>'
+          +'<small>За 2 ч от цены выхода · '+fmt(t.recent_at_target,0)+' из '+fmt(t.recent_sales,0)+' продаж</small>'
+          +'<small>При продаже за '+rub(t.stress_gross)+' останется '+signedRub(t.stress_gain)+'</small>';
+      }
+      return html+'</button>';
+    }).join('')+'</div>';
+    return html+tableFoot(shown.length,rows.length);
+  }
+
   function flipSortPairs() {
+    if (state.flip === 'period') return [['gain','По прибыли'],['spread','По разнице цен'],['roi','По доходности']];
+    if (state.flip === 'best') return [['safe','При снижении цены'],['gain','По прибыли'],['roi','По доходности'],['cost','По стоимости'],['demand','По спросу']];
     if (state.flip === 'buy' || state.flip === 'fall') return [['projected', 'По прогнозу'], ['potential', 'По потенциалу'], ['gain', 'По прибыли'], ['cost', 'По стоимости'], ['demand', 'По спросу']];
     return [['gain', 'По прибыли'], ['roi', 'По доходности'], ['cost', 'По стоимости'], ['demand', 'По спросу']];
   }
-  function defaultFlipSort(flip) { return flip === 'buy' || flip === 'fall' ? 'projected' : 'gain'; }
+  function defaultFlipSort(flip) { return flip === 'best' ? 'safe' : flip === 'buy' || flip === 'fall' ? 'projected' : 'gain'; }
   function updatePageBody() {
     var box = document.getElementById('pageBody');
     if (!box || !state.data) return;
@@ -813,19 +958,21 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   // Page renderers keep controls outside #pageBody so typing/searching does not rebuild the input.
   function flipTableOnly() {
     var rows = flipRows();
+    if (state.flip==='best'||state.flip==='period') return resaleCards(rows);
     var isBuy = state.flip === 'buy';
     var html = '';
     if (state.flip === 'buy' || state.flip === 'fall') {
-      var head = ['Предмет', 'Сейчас', 'Прогноз', 'Цель', isBuy ? 'Чистыми после комиссии' : 'Снижение к цели', '24ч', 'Спрос 24ч', 'Лоты'];
+      var head = ['Предмет', 'Выкуп лота', 'Прогноз', 'Цель за шт.', isBuy ? 'После затрат за лот' : 'Снижение к цели', '24ч', 'Спрос 24ч', 'Лоты'];
       var shown = rows.slice(0, state.pageLimit);
       var body = shown.map(function (item) {
         var tr = item.trend || {};
         var x = flipNet(item);
         var chg = Number(item.change_pct) || 0;
-        var sig = isBuy ? '<span class="badge up">Купить на рост</span>' : '<span class="badge down">Может упасть</span>';
+        var sig = isBuy ? '<span class="badge up">Возможен рост</span>' : '<span class="badge down">Может упасть</span>';
+        if(tr.trials<4)sig+='<span class="cellSub">Мало проверок</span>';
         return '<tr data-key="' + esc(item.key) + '">'
           + '<td>' + tableIdentity(item) + '</td>'
-          + '<td><b>' + rub(item.ask) + '</b><span class="cellSub">мед. ' + rub(item.median) + '</span></td>'
+          + '<td><b>' + rub(Math.round(item.ask*item.pack)) + '</b><span class="cellSub">мед. ' + rub(item.median) + '</span></td>'
           + '<td>' + sig + '<span class="cellSub ' + (Number(tr.projected_pct) > 0 ? 'plus' : 'minus') + '">' + pct(tr.projected_pct) + ' · ' + duration(tr.window) + '</span></td>'
           + '<td>' + rub(tr.target) + '</td>'
           + '<td><b class="' + (isBuy ? (x.net >= 0 ? 'plus' : 'minus') : (x.net <= 0 ? 'plus' : 'minus')) + '">' + signedRub(x.net) + '</b><span class="cellSub">' + pct(x.pct) + '</span></td>'
@@ -892,7 +1039,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       return '<tr data-key="' + esc(item.key) + '">'
         + '<td>' + tableIdentity(item) + '</td>'
         + '<td class="' + (chg > 0 ? 'plus' : chg < 0 ? 'minus' : '') + '">' + pct(chg) + '</td>'
-        + '<td><span class="badge ' + dir + '">' + (dir === 'up' ? 'Возможен рост' : 'Возможно снижение') + '</span></td>'
+        + '<td><span class="badge ' + dir + '">' + (dir === 'up' ? 'Возможен рост' : 'Возможно снижение') + '</span><span class="cellSub">' + (trials<4?'Мало проверок':'Ошибка '+fmt(tr.model_error,1)+'%') + '</span></td>'
         + '<td class="' + (Number(tr.projected_pct) > 0 ? 'plus' : 'minus') + '">' + pct(tr.projected_pct) + '</td>'
         + '<td>' + duration(tr.window) + '</td>'
         + '<td>' + rub(tr.target) + '</td>'
@@ -904,8 +1051,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   }
 
   function flipPage() {
-    var html = '<div class="pageHead"><h1>Перепродажа</h1><p class="pageSub">Идеи перепродажи по ликвидным позициям: покупка на росте, возможное снижение и цели с учётом комиссии ' + fmt(fee(), 0) + '%.</p></div>';
-    html += pageControls('data-flip', [['buy', 'Купить на рост'], ['fall', 'Может упасть'], ['profit', 'По цели'], ['all', 'Все расчёты']], state.flip, 'flipSort', flipSortPairs(), state.flipSort, 'Поиск в таблице');
+    var html = '<div class="pageHead"><h1>Перепродажа</h1><p class="pageSub">Расчёт за весь лот. Комиссия ' + fmt(fee(), 0) + '%.</p></div>';
+    html += pageControls('data-flip', [['best', 'Лучшие'], ['period', 'День и ночь'], ['buy', 'На рост'], ['fall', 'Может упасть'], ['profit', 'По цели'], ['all', 'Все расчёты']], state.flip, 'flipSort', flipSortPairs(), state.flipSort, 'Поиск в таблице');
     html += '<div id="pageBody">' + flipTableOnly() + '</div>';
     return html;
   }
@@ -916,7 +1063,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     return html;
   }
   function signalsPage() {
-    var html = '<div class="pageHead"><h1>Сигналы</h1><p class="pageSub">Вероятностные сигналы роста и снижения по истории продаж. Проверяй цену в игре перед сделкой.</p></div>';
+    var html = '<div class="pageHead"><h1>Сигналы</h1><p class="pageSub">Прогноз по истории продаж. До четырёх проверок оценка предварительная.</p></div>';
     html += pageControls('data-sig', [['all', 'Все сигналы'], ['up', 'Рост'], ['down', 'Падение'], ['tested', 'Проверенные']], state.sig, 'sigSort', [['projected', 'По силе сигнала'], ['activity', 'По активности'], ['time', 'По времени']], state.sigSort, 'Поиск по предмету');
     html += '<div id="pageBody">' + signalsTableOnly() + '</div>';
     return html;
@@ -926,6 +1073,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     if (!state.data) return;
     renderSummary();
     var viewEl = document.getElementById('view');
+    var oldTable=viewEl.querySelector('.tableWrap');
+    var left=oldTable?oldTable.scrollLeft:0;
+    var oldChips=viewEl.querySelector('.chips');
+    var chipLeft=oldChips?oldChips.scrollLeft:0;
     var listScroll = 0;
     var oldList = document.getElementById('mList');
     if (oldList) listScroll = oldList.scrollTop;
@@ -949,6 +1100,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     else if (state.view === 'flip') viewEl.innerHTML = flipPage();
     else if (state.view === 'artifacts') viewEl.innerHTML = artifactsPage();
     else viewEl.innerHTML = signalsPage();
+    var newTable=viewEl.querySelector('.tableWrap');
+    if(newTable)newTable.scrollLeft=left;
+    var chips=viewEl.querySelector('.chips');
+    if(chips)chips.scrollLeft=chipLeft;
     var newList = document.getElementById('mList');
     if (newList && listScroll) newList.scrollTop = listScroll;
     markSelected();
@@ -981,6 +1136,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     body.innerHTML = item ? detailHtml(item) : '';
   }
   function selectItem(key) {
+    document.getElementById('toast').hidden=true;
     var item = findItem(key);
     if (!item) return;
     state.selected = key;
@@ -1051,10 +1207,14 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       dot.classList.toggle('err', !!state.error || age > 1200);
       dot.classList.toggle('warn', !state.error && age > 300 && age <= 1200);
     }
-    if (conn) conn.textContent = state.error ? 'Нет связи с сервером' : (age > 1200 ? 'Данные устарели' : 'STALZONE');
+    if (conn) conn.textContent = state.error ? 'Нет связи с сервером' : (age > 1200 ? 'Данные устарели' : state.data.source==='laptop'?'Ноутбук':'Облако');
   }
   function showGate(mode, reason) {
     state.authorized = false;
+    state.data=null;
+    state.selected=null;
+    state.session=null;
+    ['view','summary','sheetBody'].forEach(function(id){var el=document.getElementById(id);if(el)el.replaceChildren();});
     var app = document.getElementById('app');
     if (app) app.hidden = true;
     var sheet = document.getElementById('sheet');
@@ -1089,9 +1249,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   async function load(manual) {
     if (!state.authorized || state.loading) return;
     state.loading = true;
+    var prev=state.data, watchVersion=state.watchVersion;
     if (manual) { state.refreshing = true; setRefreshSpin(true); }
     try {
-      var res = await fetch('/api/miniapp/data', {
+      var res = await apiFetch('/api/miniapp/data', {
         headers: { 'X-Telegram-Init-Data': initData },
         cache: 'no-store'
       });
@@ -1104,18 +1265,29 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       if (!res.ok) throw new Error('Сервер вернул ошибку ' + res.status);
       var data = await res.json();
       if (!data || !Array.isArray(data.items)) throw new Error('Некорректный ответ сервера');
-      state.data = data;
-      state.error = '';
-      if (state.selected && !findItem(state.selected)) state.selected = null;
+      if (!state.authorized) return;
+      if (Number(data.server_time)>0) state.clockOffset = Number(data.server_time)-Date.now()/1000;
+      if (prev && prev.region===data.region && prev.generated_at>data.generated_at && ageSeconds(prev.generated_at)<=1200 && items().length) {
+        if(manual)toast('Свежих цен пока нет');
+        return;
+      }
+      if (watchVersion !== state.watchVersion && data.config) data.config.favorites=favorites();
+      state.data=data;
+      state.error='';
+      pruneExpired();
       render();
-      if (manual) toast('Данные обновлены');
+      if(manual) toast(prev && prev.generated_at===data.generated_at?'Новых цен пока нет':'Данные обновлены');
     } catch (err) {
       if (!state.authorized) return;
       var msg = err && err.message === 'Failed to fetch' ? 'Нет связи с сервером' : (err && err.message ? err.message : 'Ошибка данных');
       state.error = msg;
       updateAge();
       if (manual) toast(msg);
-      else if (!state.data) showGate('network');
+      if (!state.data) {
+        var notice=document.getElementById('notice');
+        notice.textContent='Не удалось загрузить цены. Повторим автоматически через 15 секунд.';
+        notice.hidden=false;
+      }
     } finally {
       state.loading = false;
       if (manual) { state.refreshing = false; setRefreshSpin(false); }
@@ -1126,7 +1298,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     var on = !isFavorite(id);
     state.favBusy = true;
     try {
-      var res = await fetch('/api/miniapp/watch', {
+      var res = await apiFetch('/api/miniapp/watch', {
         method: 'POST',
         headers: { 'X-Telegram-Init-Data': initData, 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: id, on: on }),
@@ -1140,6 +1312,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       }
       var body = await res.json();
       if (!res.ok || !body.ok) throw new Error(body && body.error ? body.error : 'Не удалось сохранить избранное');
+      if (!state.authorized) return;
+      state.watchVersion++;
       if (state.data) {
         state.data.config = state.data.config || {};
         state.data.config.favorites = Array.isArray(body.favorites) ? body.favorites : (on ? favorites().concat([id]) : favorites().filter(function (x) { return x !== id; }));
@@ -1156,7 +1330,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     showGate('checking');
     if (!tg || !initData) { showGate('no-telegram'); return; }
     try {
-      var res = await fetch('/api/miniapp/session', {
+      var res = await apiFetch('/api/miniapp/session', {
         headers: { 'X-Telegram-Init-Data': initData },
         cache: 'no-store'
       });
@@ -1182,7 +1356,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   }
 
   document.addEventListener('click', function (e) {
-    var target = e.target && e.target.closest ? e.target.closest('[data-view],[data-key],[data-list],[data-flip],[data-art],[data-sig],[data-act],[data-close]') : null;
+    var target = e.target && e.target.closest ? e.target.closest('[data-view],[data-key],[data-list],[data-period],[data-flip],[data-art],[data-sig],[data-act],[data-close]') : null;
     if (!target) return;
     if (target.hasAttribute('data-close')) { closeSheet(); return; }
     if (target.hasAttribute('data-act')) {
@@ -1203,8 +1377,14 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       for (var i = 0; i < listButtons.length; i++) listButtons[i].classList.toggle('active', listButtons[i].getAttribute('data-list') === state.list);
       return;
     }
+    if (target.hasAttribute('data-period')) {
+      state.period=target.getAttribute('data-period');
+      state.pageLimit=120;
+      updatePageBody();return;
+    }
     if (target.hasAttribute('data-flip')) {
       state.flip = target.getAttribute('data-flip');
+      state.period='any';
       state.flipSort = defaultFlipSort(state.flip);
       state.pageLimit = 120;
       render();
@@ -1272,7 +1452,17 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   setInterval(function () {
     if (state.authorized && !document.hidden) load(false);
   }, 15000);
-  setInterval(updateAge, 1000);
+  setInterval(function(){
+    if(!state.authorized||document.hidden)return;
+    if(pruneExpired())render();
+    else updateAge();
+  }, 1000);
+  document.addEventListener('visibilitychange',function(){
+    if(!document.hidden&&state.authorized){
+      if(pruneExpired())render();
+      load(false);
+    }
+  });
   boot();
 })();
 </script>

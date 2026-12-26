@@ -32,8 +32,13 @@ func desktopCloud(t *testing.T, a *App, mode string, handler http.HandlerFunc) {
 
 func cloudControl(t *testing.T, a *App, action string, want int) {
 	t.Helper()
+	controlItem(t, a, action, "", want)
+}
+
+func controlItem(t *testing.T, a *App, action, id string, want int) {
+	t.Helper()
 	host := "127.0.0.1:48751"
-	body, _ := json.Marshal(map[string]string{"Action": action})
+	body, _ := json.Marshal(map[string]string{"Action": action, "ID": id})
 	req := httptest.NewRequest("POST", "http://"+host+"/api/control", strings.NewReader(string(body)))
 	req.Header.Set("Origin", "http://"+host)
 	req.Header.Set("Content-Type", "application/json")
@@ -42,6 +47,80 @@ func cloudControl(t *testing.T, a *App, action string, want int) {
 	a.handler(host, false, func() {}).ServeHTTP(res, req)
 	if res.Code != want {
 		t.Fatalf("%s: %d %s", action, res.Code, res.Body.String())
+	}
+}
+
+func TestSelectedLotBeatsBatchAndSurvivesCloudPoll(t *testing.T) {
+	a := testApp(t)
+	a.initCloud(CloudConfig{Collect: "hybrid"}, false)
+	now := timestamp()
+	s := fixture(now - 60)
+	s.ID = "401j"
+	b := SyncBundle{Version: 1, Region: "RU", ExportedAt: now, Snapshots: []Snapshot{s}}
+	if err := a.applyCloud(b); err != nil {
+		t.Fatal(err)
+	}
+	a.cloud.LastSync = now
+	m := a.status[s.ID]
+	generation := a.itemOfferCache.generation.Load()
+	if err := a.applyCloud(b); err != nil || m != a.status[s.ID] || generation != a.itemOfferCache.generation.Load() {
+		t.Fatal("duplicate poll replaced live status or invalidated cached offers")
+	}
+	controlItem(t, a, "refresh", s.ID, 200)
+	if !m.priority || len(a.cloudRefresh) != 0 {
+		t.Fatal("selected item reused a cloud download")
+	}
+	cloudControl(t, a, "refresh_all", 200)
+	if a.status["y3nmw"].priority {
+		t.Fatal("batch blocked manual requests")
+	}
+	if err := a.applyCloud(b); err != nil || m != a.status[s.ID] || !m.priority {
+		t.Fatal("cloud poll dropped manual request")
+	}
+	a.status["y3nmw"].priority = true
+	task, ok := a.take()
+	if !ok || task.item.ID != s.ID || !task.selected {
+		t.Fatal("selected lot not next")
+	}
+	b.Snapshots[0].Checked = now
+	if err := a.applyCloud(b); err != nil || m != a.status[s.ID] || !m.busy {
+		t.Fatal("cloud replaced in-flight check")
+	}
+}
+
+func TestSyncDoesNotRewindSourceTimestampsOrHistory(t *testing.T) {
+	a := testApp(t)
+	now := timestamp()
+	base := fixture(now - 100)
+	base.ID = "401j"
+	if err := a.db.update("RU", base, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"lots", "sales", "failure", "partial"} {
+		s := fixture(now - 20)
+		s.ID = base.ID
+		want := 0
+		switch field {
+		case "lots":
+			s.LotsAsOf = base.LotsAsOf - 100
+		case "sales":
+			s.HistoryAsOf = base.HistoryAsOf - 100
+		case "failure":
+			s.Failure = "offline"
+		case "partial":
+			s.HistoryPartial = true
+			s.HistoryFrom = base.Sales[1].Time
+			s.Sales = base.Sales[:2]
+			want = 1
+		}
+		b := SyncBundle{Version: 1, Region: "RU", ExportedAt: now, Snapshots: []Snapshot{s}}
+		if n, err := mergeSyncBundle(a.db, b, now); err != nil || n != want {
+			t.Fatalf("%s changed %d, want %d, err=%v", field, n, want, err)
+		}
+		got, err := a.db.one("RU", s.ID)
+		if err != nil || len(got.Sales) != len(base.Sales) || got.HistoryFrom != base.HistoryFrom {
+			t.Fatalf("%s shortened an existing chart", field)
+		}
 	}
 }
 

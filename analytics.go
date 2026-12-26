@@ -195,6 +195,7 @@ func flip(lots []Lot, ref float64, vol int64, cfg Config) (*Trade, string) {
 // Only sales at or before "at" are available to each comparison.
 type sample struct {
 	latest, reference, move, projection float64
+	tailAdjustment                      float64
 	recent, earlier                     int
 }
 
@@ -223,9 +224,43 @@ func compare(p []Sale, at, w int64) (sample, bool) {
 	// A partial return to the historical median is a scenario, not a probability.
 	if math.Abs(v.move) >= 2.5 && math.Abs(v.move) <= 40 {
 		v.projection = math.Max(-20, math.Min(20, 100*(v.reference/v.latest-1)/3))
+		// In a busy market a six-hour median can lag far behind the last
+		// trades. Use half the most recent quarter's deviation, with the
+		// same dispersion and sample guards as the main window.
+		tail := partition(recent, at-w/4, at)
+		if len(tail) >= 8 {
+			center := statistics(tail).Median
+			if safePrice(center) && dispersion(tail, center) <= .2 {
+				v.tailAdjustment = max(-10.0, min(10.0, 50*(center/v.latest-1)))
+			}
+		}
 	}
 	return v, true
 }
+
+// Calibrate only on completed, earlier windows of the same direction. Keep
+// four observations' worth of weight on the original one-third rule. The
+// median limits the effect of rare anomalous trades in thin markets.
+func reboundFraction(samples []float64) float64 {
+	n := len(samples)
+	if n < 2 {
+		return 1.0 / 3
+	}
+	typical := median(samples)
+	return max(.12, min(.80, (4.0/3+float64(n)*typical)/float64(n+4)))
+}
+
+func reboundPrice(v sample, fraction float64) float64 {
+	gap := 100 * (v.reference/v.latest - 1)
+	change := gap*fraction + v.tailAdjustment
+	// A continuation may cancel a reversal. Never flip its direction,
+	// extrapolate beyond the historical price or move over 20 percent.
+	if gap > 0 {
+		return max(0.0, min(20.0, gap, change))
+	}
+	return min(0.0, max(-20.0, gap, change))
+}
+
 func forecast(p []Sale, from, now int64) Trend {
 	t := Trend{Direction: "none", Why: "Мало свежих продаж или цены слишком сильно различаются."}
 	for _, w := range []int64{6 * hour, 3 * hour, hour, 1800, 900, 300} {
@@ -254,7 +289,10 @@ func forecast(p []Sale, from, now int64) Trend {
 		}
 		// Closed, non-overlapping outcome windows. Replay the same rule with no
 		// future data at each anchor. Compare to simply keeping the last median.
-		for anchor := now - w; anchor >= max(from, now-30*day)+5*w && anchor >= now-120*w; anchor -= w {
+		earliest := max(max(from, now-30*day)+5*w, now-120*w)
+		first := now - ((now-earliest)/w)*w
+		var corrections, errors []float64
+		for anchor := first; anchor <= now-w; anchor += w {
 			h, valid := compare(p, anchor, w)
 			if !valid || h.projection*v.projection <= 0 {
 				continue
@@ -263,15 +301,24 @@ func forecast(p []Sale, from, now int64) Trend {
 			if actual.Count < 8 || !safePrice(actual.Median) {
 				continue
 			}
+			projected := reboundPrice(h, reboundFraction(corrections))
+			// The just-observed price is unavailable to its own prediction.
+			corrections = append(corrections, max(-1.0, min(2.0, (actual.Median-h.latest)/(h.reference-h.latest))))
+			if projected == 0 {
+				continue
+			}
 			t.Trials++
-			pred := h.latest * (1 + h.projection/100)
-			t.ModelError += 100 * math.Abs(pred/actual.Median-1)
+			pred := h.latest * (1 + projected/100)
+			err := 100 * math.Abs(pred/actual.Median-1)
+			errors = append(errors, err)
+			t.ModelError += err
 			t.BaselineError += 100 * math.Abs(h.latest/actual.Median-1)
 			if (actual.Median-h.latest)*h.projection > 0 {
 				t.Hits++
 			}
 		}
 		if t.Trials > 0 {
+			t.MedianError = median(errors)
 			t.ModelError /= float64(t.Trials)
 			t.BaselineError /= float64(t.Trials)
 		}
@@ -280,13 +327,22 @@ func forecast(p []Sale, from, now int64) Trend {
 			t.Why = "В похожих периодах направление совпало не чаще половины раз или ошибка оказалась не меньше, чем при неизменной цене."
 			return t
 		}
-		t.Projected = v.projection
+		t.Rebound = 100 * reboundFraction(corrections)
+		t.Projected = reboundPrice(v, t.Rebound/100)
+		if t.Projected == 0 {
+			t.Direction = "none"
+			t.Why = "Последние продажи не подтверждают разворот цены."
+			return t
+		}
 		t.Target = v.latest * (1 + t.Projected/100)
 		t.Direction = "up"
 		if t.Projected < 0 {
 			t.Direction = "down"
 		}
-		t.Why = fmt.Sprintf("Последняя медиана отличается от обычной на %+.1f%%. Оценка предполагает частичный возврат к ней.", v.move)
+		t.Why = fmt.Sprintf("Последняя медиана отличается от обычной на %+.1f%%. Базовая доля возврата к обычной цене %.0f%%.", v.move, t.Rebound)
+		if math.Abs(v.tailAdjustment) >= .05 {
+			t.Why += " Учтены сделки последней четверти периода."
+		}
 		if t.Trials < 4 {
 			t.Why += " Пока мало проверок на истории. Это предварительная оценка."
 		}
@@ -329,7 +385,11 @@ func rowsFor(s Snapshot, item Item, cfg Config, now int64) []Row {
 			r.Stock += l.Amount
 			r.LastLot = max(r.LastLot, l.Start)
 		}
-		r.Stale = now-s.LotsAsOf > 20*60 || now-s.HistoryAsOf > 20*60 || s.Failure != ""
+		r.QuoteUntil = lots[0].End
+		if len(lots) > 1 {
+			r.QuoteUntil = min(r.QuoteUntil, lots[1].End)
+		}
+		r.Stale = now-s.LotsAsOf > staleFeedAfter || now-s.HistoryAsOf > staleFeedAfter || s.Failure != ""
 		if !r.Stale {
 			r.DayNight = dayNightStats(p, lots[0], cfg, now, s.HistoryFrom)
 			r.Trend = forecast(p, s.HistoryFrom, now)
@@ -339,6 +399,7 @@ func rowsFor(s Snapshot, item Item, cfg Config, now int64) []Row {
 			}
 			r.Trade, r.Reason = flip(lots, ceiling, r.Volume, cfg)
 			r.Trade.checkDemand(prices, now)
+			assessResale(&r, lots[0], prices, cfg, now)
 		} else {
 			r.Reason = "Снимок устарел, нужна свежая проверка"
 			r.Trend = Trend{Direction: "none", Why: r.Reason}

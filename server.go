@@ -161,28 +161,18 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 			}
 		}
 		region, fee, extra := a.cfg.Region, a.cfg.Fee, a.cfg.Extra
+		frozen := a.feedStale(timestamp())
 		a.mu.RUnlock()
-		key := fmt.Sprintf("%s|%g|%d", region, fee, extra)
+		key := fmt.Sprintf("%s|%g|%d|%t", region, fee, extra, frozen)
 		entry, err := a.artifactOfferCache.get(key, offersCacheTTL, func() ([]byte, error) {
 			now := timestamp()
-			tracking := a.artifactOfferTrackingActive()
-			recentSales := make(map[string]int64)
-			var offers []ArtifactOffer
-			err := a.db.all(region, func(s Snapshot) {
-				item, ok := items[s.ID]
-				if !ok {
-					return
-				}
-				offers = append(offers, buildArtifactOffersForItem(item, s, now)...)
-				if tracking {
-					for _, sale := range s.Sales {
-						if sale.Time < now-30*60 || sale.Time > now+120 || sale.Amount <= 0 || sale.Price <= 0 || sale.Variant == "" || sale.Variant == "?" {
-							continue
-						}
-						recentSales[offerSaleKey(s.ID, sale.Variant, sale.Amount, sale.Price)] = sale.Time
-					}
-				}
+			pages, err := a.artifactIndex.read(a.db, region, items, now, func(item Item, s Snapshot) artifactPage {
+				return projectArtifacts(item, s, now)
 			})
+			var offers []ArtifactOffer
+			for _, page := range pages {
+				offers = append(offers, page.data.offers...)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("не удалось прочитать снимки артефактов")
 			}
@@ -212,7 +202,15 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 				}
 				return catalog[i].ID < catalog[j].ID
 			})
-			gone := a.reconcileArtifactOffers(offers, recentSales, now)
+			if frozen {
+				for i := range offers {
+					offers[i].Stale = true
+				}
+				// Neither disappearance nor a sale can be inferred while
+				// the exchange has stopped publishing updates.
+				pages = nil
+			}
+			gone := a.reconcileArtifactOffers(region, offers, pages, now)
 			return json.Marshal(map[string]any{"region": region, "now": now, "fee": fee, "extra": extra, "catalog_artifacts": len(items), "catalog": catalog, "offers": offers, "gone": gone})
 		})
 		if err != nil {
@@ -229,7 +227,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 				items[id] = item
 			}
 		}
-		cfg := a.cfg
+		cfg, frozen := a.cfg, a.feedStale(timestamp())
 		a.mu.RUnlock()
 		catalog := make([]ItemRef, 0, len(items))
 		for _, item := range items {
@@ -241,19 +239,31 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 			}
 			return catalog[i].ID < catalog[j].ID
 		})
-		cfgKey, _ := json.Marshal(cfg)
+		cfgKey, _ := json.Marshal([]any{cfg, frozen})
 		entry, err := a.itemOfferCache.get(string(cfgKey), offersCacheTTL, func() ([]byte, error) {
 			now := timestamp()
 			var offers []ItemOffer
-			err := a.db.all(cfg.Region, func(s Snapshot) {
-				item, ok := items[s.ID]
-				if !ok {
-					return
-				}
-				offers = append(offers, buildItemOffersForItem(item, s, cfg, now)...)
+			pages, err := a.itemIndex.read(a.db, cfg.Region, items, now, func(item Item, s Snapshot) itemPage {
+				rows, pooled := buildItemReport(item, s, cfg, now)
+				checked, stale := offerFreshness(s, now)
+				return itemPage{offers: rows, pooled: pooled, checked: checked, stale: stale, partial: s.LotsPartial, read: s.ReadLots, total: s.TotalLots}
 			})
+			for i, ref := range catalog {
+				page := pages[ref.ID].data
+				offers = append(offers, page.offers...)
+				if page.pooled != nil {
+					catalog[i].Pooled = page.pooled
+					catalog[i].Checked, catalog[i].Stale, catalog[i].Partial = page.checked, page.stale || frozen, page.partial
+					catalog[i].Read, catalog[i].Total = page.read, page.total
+				}
+			}
 			if err != nil {
 				return nil, fmt.Errorf("не удалось прочитать снимки предметов")
+			}
+			if frozen {
+				for i := range offers {
+					offers[i].Stale = true
+				}
 			}
 			sortItemOffers(offers)
 			return json.Marshal(map[string]any{"region": cfg.Region, "now": now, "fee": cfg.Fee, "extra": cfg.Extra, "catalog_items": len(items), "catalog": catalog, "offers": offers})
@@ -367,7 +377,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 				a.focus = ""
 				break
 			}
-			if control.Action == "refresh" && a.cloudRefresh != nil && (a.cloudOnly || control.ID == "" || a.cloudFresh(control.ID, timestamp()) || !a.enabled) {
+			if control.Action == "refresh" && a.cloudRefresh != nil && (a.cloudOnly || control.ID == "" || !a.enabled) {
 				if a.paused {
 					problem(w, 409, "Сначала возобнови синхронизацию")
 					return
@@ -417,9 +427,10 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 					if !ok || m.busy || m.priority || a.cloudFresh(id, now) {
 						continue
 					}
-					if it.Cat == "artefact" || len(m.rows) > 0 {
-						m.due = now
-						m.priority = true
+					if !m.skip && (it.Cat == "artefact" || len(m.rows) > 0 || isTrackedGift(id)) {
+						// A batch makes the normal queue due. Only a specific
+						// user-selected item can jump in front of this queue.
+						m.due = min(m.due, now)
 						queued++
 					}
 				}

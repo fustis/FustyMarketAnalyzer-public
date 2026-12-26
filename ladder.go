@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -22,6 +21,7 @@ type LadderLevel struct {
 	Ask         float64 `json:"ask"`
 	Offers      int     `json:"offers"`
 	Stock       int64   `json:"stock"`
+	asks        competingAsks
 	prices24    []float64
 	prices7     []float64
 }
@@ -39,6 +39,7 @@ type ladderGroup struct {
 	last              int64
 	ask               float64
 	offers, stock     int64
+	asks              competingAsks
 }
 
 func priceMean(prices []float64) float64 {
@@ -67,7 +68,7 @@ func buildArtifactLadder(item Item, s Snapshot, now int64) ArtifactLadder {
 		return g
 	}
 	for _, sale := range s.Sales {
-		if sale.Variant == "" || sale.Variant == "?" || sale.Amount <= 0 || sale.Price <= 0 {
+		if sale.Time > now || sale.Variant == "" || sale.Variant == "?" || sale.Amount <= 0 || sale.Price <= 0 {
 			continue
 		}
 		rank, quality := artifactQuality(sale.Variant)
@@ -79,10 +80,10 @@ func buildArtifactLadder(item Item, s Snapshot, now int64) ArtifactLadder {
 			continue
 		}
 		g := get(rank, upgrade)
-		if sale.Time >= now-day {
+		if sale.Time > now-day {
 			g.prices24 = append(g.prices24, sale.Unit())
 		}
-		if sale.Time >= now-7*day {
+		if sale.Time > now-7*day {
 			g.prices7 = append(g.prices7, sale.Unit())
 		}
 		if sale.Time > g.last {
@@ -102,6 +103,7 @@ func buildArtifactLadder(item Item, s Snapshot, now int64) ArtifactLadder {
 			continue
 		}
 		g := get(rank, upgrade)
+		g.asks.add(lot.Unit())
 		g.offers++
 		g.stock += lot.Amount
 		unit := lot.Unit()
@@ -129,6 +131,7 @@ func buildArtifactLadder(item Item, s Snapshot, now int64) ArtifactLadder {
 				level.Mean7 = priceMean(g.prices7)
 				level.LastSale = g.last
 				level.Ask = g.ask
+				level.asks = g.asks
 				level.Offers = int(g.offers)
 				level.Stock = g.stock
 				level.prices24 = g.prices24
@@ -143,6 +146,8 @@ func buildArtifactLadder(item Item, s Snapshot, now int64) ArtifactLadder {
 // OfferTarget is the pooled market price of a quality/upgrade level used to
 // value one concrete active lot.
 type OfferTarget struct {
+	Rival       float64 `json:"rival,omitempty"`
+	PriceSales  int     `json:"price_sales,omitempty"`
 	Median      float64 `json:"median"`
 	Pooled      float64 `json:"pooled,omitempty"`
 	Basis       string  `json:"basis"`
@@ -163,6 +168,7 @@ type ArtifactRef struct {
 // ArtifactOffer is one active artifact lot, not a collapsed minimum ask.
 // Up10/Up15 are resale targets after upgrading this lot to that level.
 type ArtifactOffer struct {
+	Partial       bool         `json:"partial,omitempty"`
 	Key           string       `json:"key"`
 	ID            string       `json:"id"`
 	Name          string       `json:"name"`
@@ -230,6 +236,10 @@ func artifactVariantAtUpgrade(v string, target int) string {
 // quantile of the pooled level and caps the price by the current cheapest ask.
 func buildOfferTarget(level LadderLevel, roll *rollPriceSample, lotUnit float64, native bool) *OfferTarget {
 	target := OfferTarget{Sales24: level.Sales24, Sales7: level.Sales7, Offers: level.Offers, Ask: level.Ask}
+	target.Rival = level.Ask
+	if native {
+		target.Rival = level.asks.other(lotUnit)
+	}
 	if roll != nil && (len(roll.prices24) > 0 || len(roll.prices7) > 0) {
 		if len(roll.prices24) > 0 {
 			target.Median = median(append([]float64(nil), roll.prices24...))
@@ -255,6 +265,9 @@ func buildOfferTarget(level LadderLevel, roll *rollPriceSample, lotUnit float64,
 	} else {
 		return nil
 	}
+	// A cap changes the suggested price, not the number of comparable
+	// sales behind the calculation. An ask is not a completed sale.
+	target.PriceSales = target.SourceSales
 	if level.Ask > 0 && level.Ask < target.Median-1e-9 && (!native || level.Ask < lotUnit-1e-9) {
 		target.Median, target.Source, target.SourceSales, target.Capped = level.Ask, "выкуп", level.Offers, true
 	}
@@ -268,12 +281,7 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 	if item.Cat != "artefact" || s.ID != item.ID {
 		return nil
 	}
-	lotChecked := s.LotChecked
-	checked := lotChecked
-	if checked == 0 {
-		checked = s.Checked
-	}
-	stale := s.Failure != "" || lotChecked == 0 || now-lotChecked > 20*60
+	checked, stale := offerFreshness(s, now)
 	ladder := buildArtifactLadder(item, s, now)
 	by := make(map[[2]int]LadderLevel, len(ladder.Levels))
 	for _, l := range ladder.Levels {
@@ -281,7 +289,7 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 	}
 	rolls := make(map[string]*rollPriceSample)
 	for _, sale := range s.Sales {
-		if sale.Variant == "" || sale.Variant == "?" || sale.Amount <= 0 || sale.Price <= 0 || sale.Time < now-7*day {
+		if sale.Time > now || sale.Variant == "" || sale.Variant == "?" || sale.Amount <= 0 || sale.Price <= 0 || sale.Time <= now-7*day {
 			continue
 		}
 		if rank, q := artifactQuality(sale.Variant); q == "" || rank < 0 || rank >= len(artifactQualityNames) {
@@ -292,13 +300,14 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 			r = &rollPriceSample{}
 			rolls[sale.Variant] = r
 		}
-		if sale.Time >= now-day {
+		if sale.Time > now-day {
 			r.prices24 = append(r.prices24, sale.Unit())
 		}
 		r.prices7 = append(r.prices7, sale.Unit())
 	}
 	out := make([]ArtifactOffer, 0, len(s.Lots))
-	for i, lot := range s.Lots {
+	seq := lotSequence{}
+	for _, lot := range s.Lots {
 		if lot.End <= now || lot.Price <= 0 || lot.Amount <= 0 || lot.Variant == "" || lot.Variant == "?" {
 			continue
 		}
@@ -315,16 +324,8 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 		unit := lot.Unit()
 		if l, ok := by[[2]int{rank, upgrade}]; ok {
 			native = buildOfferTarget(l, rolls[lot.Variant], unit, true)
-			for _, price := range l.prices24 {
-				if price >= unit-1e-9 {
-					above24++
-				}
-			}
-			for _, price := range l.prices7 {
-				if price >= unit-1e-9 {
-					above7++
-				}
-			}
+			above24 = atOrAbove(l.prices24, unit)
+			above7 = atOrAbove(l.prices7, unit)
 		}
 		if upgrade < 10 {
 			if l, ok := by[[2]int{rank, 10}]; ok {
@@ -337,7 +338,7 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 			}
 		}
 		out = append(out, ArtifactOffer{
-			Key:           fmt.Sprintf("%s|%s|%d|%d|%d|%d|%d", item.ID, lot.Variant, lot.Start, lot.End, lot.Amount, lot.Price, i),
+			Key: seq.key(item.ID, lot), Partial: s.LotsPartial,
 			ID:            item.ID,
 			Name:          item.Name,
 			Variant:       lot.Variant,

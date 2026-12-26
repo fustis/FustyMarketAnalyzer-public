@@ -98,14 +98,8 @@ const marketHours=(function createMarketHours(){
  return {label,time,tag,render,open,direction,hint,periodPrice,repeated,enough,signedRub};
 })();
 
-function togglePeriodFilters(on){
- const panel=$('#periodFilters');
- panel.hidden=!on;
- const sort=$('#tableSort');
- if(!on){
-  const search=pageQuery;
-  buildBar();$('#tableQuery').value=search;pageQuery=search;pageSort='gain';return;
- }
+function buildPeriodFilters(){
+ const panel=$('#periodFilters'),sort=$('#tableSort');
  pageSort='gain';
  sort.innerHTML='<option value="gain">По прибыли за лот</option><option value="spread">По разнице цен</option><option value="roi">По доходности</option><option value="cost">По стоимости</option><option value="demand">По числу сделок</option>';
  $('#subtitle').textContent='Продажи за последние 7 суток по Москве. День с 08:00 до 22:00, ночь с 22:00 до 08:00.';

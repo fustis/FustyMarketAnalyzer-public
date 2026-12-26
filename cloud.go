@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.7.7"
+const appVersion = "1.8.0"
 
 // Secrets are accepted from the environment for headless CI runs and never
 // written to disk. Local desktop runs keep using the protected credentials file.
@@ -177,19 +177,29 @@ type LatestSummary struct {
 }
 
 type LatestTrend struct {
-	Direction    string  `json:"direction"`
-	ChangePct    float64 `json:"change_pct"`
-	Target       float64 `json:"target"`
-	ProjectedPct float64 `json:"projected_pct"`
-	Window       int64   `json:"window"`
-	Trials       int     `json:"trials"`
-	Hits         int     `json:"hits"`
-	Previous     int     `json:"previous"`
-	Recent       int     `json:"recent"`
-	Why          string  `json:"why"`
+	Reference     float64 `json:"reference"`
+	Latest        float64 `json:"latest"`
+	ModelError    float64 `json:"model_error"`
+	BaselineError float64 `json:"baseline_error"`
+	MedianError   float64 `json:"median_error"`
+	Rebound       float64 `json:"rebound"`
+	Direction     string  `json:"direction"`
+	ChangePct     float64 `json:"change_pct"`
+	Target        float64 `json:"target"`
+	ProjectedPct  float64 `json:"projected_pct"`
+	Window        int64   `json:"window"`
+	Trials        int     `json:"trials"`
+	Hits          int     `json:"hits"`
+	Previous      int     `json:"previous"`
+	Recent        int     `json:"recent"`
+	Why           string  `json:"why"`
 }
 
 type LatestTrade struct {
+	Best           bool    `json:"best"`
+	StressGross    int64   `json:"stress_gross"`
+	StressGain     int64   `json:"stress_gain"`
+	BuyLimit       int64   `json:"buy_limit"`
 	Qty            int64   `json:"qty"`
 	Cost           int64   `json:"cost"`
 	Gross          int64   `json:"gross"`
@@ -206,42 +216,74 @@ type LatestTrade struct {
 	End            int64   `json:"end"`
 }
 
+type LatestPeriod struct {
+	Day        float64 `json:"day"`
+	Night      float64 `json:"night"`
+	DaySales   int     `json:"day_sales"`
+	NightSales int     `json:"night_sales"`
+	Buy        string  `json:"buy"`
+	Partial    bool    `json:"partial"`
+	Enough     bool    `json:"enough"`
+	Paired     int     `json:"paired"`
+	Matches    int     `json:"matches"`
+	Spread     float64 `json:"spread"`
+	Cost       int64   `json:"cost"`
+	Gross      int64   `json:"gross"`
+	Gain       int64   `json:"gain"`
+	ROI        float64 `json:"roi"`
+	BuyLimit   int64   `json:"buy_limit"`
+	MeetsGoal  bool    `json:"meets_goal"`
+}
+
+type LatestScenario struct {
+	Cost      int64   `json:"cost"`
+	Gross     int64   `json:"gross"`
+	Fee       int64   `json:"fee"`
+	Gain      int64   `json:"gain"`
+	ROI       float64 `json:"roi"`
+	BuyLimit  int64   `json:"buy_limit"`
+	MeetsGoal bool    `json:"meets_goal"`
+}
+
 type LatestItem struct {
-	Key         string       `json:"key"`
-	ID          string       `json:"id"`
-	Name        string       `json:"name"`
-	Category    string       `json:"category"`
-	Pack        int64        `json:"pack"`
-	Variant     string       `json:"variant,omitempty"`
-	Quality     string       `json:"quality,omitempty"`
-	QualityRank int          `json:"quality_rank,omitempty"`
-	Ask         float64      `json:"ask"`
-	Median      float64      `json:"median"`
-	Mean        float64      `json:"mean"`
-	Min         float64      `json:"min"`
-	Max         float64      `json:"max"`
-	Sales       int          `json:"sales"`
-	Hours       int          `json:"hours"`
-	Volume      int64        `json:"volume"`
-	Stock       int64        `json:"stock"`
-	Offers      int          `json:"offers"`
-	TotalLots   int64        `json:"total_lots"`
-	ReadLots    int64        `json:"read_lots"`
-	ChangePct   float64      `json:"change_pct"`
-	Chart       []float64    `json:"chart,omitempty"`
-	Trend       LatestTrend  `json:"trend"`
-	Trade       *LatestTrade `json:"trade,omitempty"`
-	Reason      string       `json:"reason,omitempty"`
-	Checked     int64        `json:"checked"`
-	LotChecked  int64        `json:"lot_checked"`
-	HistoryAsOf int64        `json:"history_as_of"`
-	LotsAsOf    int64        `json:"lots_as_of"`
-	LastSale    int64        `json:"last_sale"`
-	LastLot     int64        `json:"last_lot"`
-	Partial     bool         `json:"partial"`
-	PartialLots bool         `json:"partial_lots"`
-	ActiveBurst bool         `json:"active_burst"`
-	Stale       bool         `json:"stale"`
+	QuoteUntil  int64           `json:"quote_until,omitempty"`
+	DayNight    *LatestPeriod   `json:"day_night,omitempty"`
+	Scenario    *LatestScenario `json:"scenario,omitempty"`
+	Key         string          `json:"key"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Category    string          `json:"category"`
+	Pack        int64           `json:"pack"`
+	Variant     string          `json:"variant,omitempty"`
+	Quality     string          `json:"quality,omitempty"`
+	QualityRank int             `json:"quality_rank,omitempty"`
+	Ask         float64         `json:"ask"`
+	Median      float64         `json:"median"`
+	Mean        float64         `json:"mean"`
+	Min         float64         `json:"min"`
+	Max         float64         `json:"max"`
+	Sales       int             `json:"sales"`
+	Hours       int             `json:"hours"`
+	Volume      int64           `json:"volume"`
+	Stock       int64           `json:"stock"`
+	Offers      int             `json:"offers"`
+	TotalLots   int64           `json:"total_lots"`
+	ReadLots    int64           `json:"read_lots"`
+	ChangePct   float64         `json:"change_pct"`
+	Chart       []float64       `json:"chart,omitempty"`
+	Trend       LatestTrend     `json:"trend"`
+	Trade       *LatestTrade    `json:"trade,omitempty"`
+	Reason      string          `json:"reason,omitempty"`
+	Checked     int64           `json:"checked"`
+	LotChecked  int64           `json:"lot_checked"`
+	HistoryAsOf int64           `json:"history_as_of"`
+	LotsAsOf    int64           `json:"lots_as_of"`
+	LastSale    int64           `json:"last_sale"`
+	LastLot     int64           `json:"last_lot"`
+	Partial     bool            `json:"partial"`
+	PartialLots bool            `json:"partial_lots"`
+	ActiveBurst bool            `json:"active_burst"`
+	Stale       bool            `json:"stale"`
 }
 
 type LatestFile struct {
@@ -275,12 +317,15 @@ func buildLatest(st State, now int64) LatestFile {
 	}
 	for _, r := range st.Rows {
 		it := LatestItem{
-			Key: r.Key, ID: r.ID, Name: r.Name, Category: r.Cat, Pack: r.Pack, Variant: r.Variant,
+			QuoteUntil: r.QuoteUntil,
+			Key:        r.Key, ID: r.ID, Name: r.Name, Category: r.Cat, Pack: r.Pack, Variant: r.Variant,
 			Quality: r.Quality, QualityRank: r.QualityRank,
 			Ask: r.Ask, Median: r.Median, Mean: r.Mean, Min: r.Min, Max: r.Max,
 			Sales: r.Sales, Hours: r.Hours, Volume: r.Volume, Stock: r.Stock, Offers: r.Offers,
 			TotalLots: r.TotalLots, ReadLots: r.ReadLots, ChangePct: r.Change, Chart: r.Chart,
 			Trend: LatestTrend{
+				Reference: r.Trend.Reference, Latest: r.Trend.Latest, Rebound: r.Trend.Rebound,
+				ModelError: r.Trend.ModelError, BaselineError: r.Trend.BaselineError, MedianError: r.Trend.MedianError,
 				Direction: r.Trend.Direction, ChangePct: r.Trend.Change, Target: r.Trend.Target,
 				ProjectedPct: r.Trend.Projected, Window: r.Trend.Window, Trials: r.Trend.Trials,
 				Hits: r.Trend.Hits, Previous: r.Trend.Previous, Recent: r.Trend.Recent, Why: r.Trend.Why,
@@ -289,8 +334,19 @@ func buildLatest(st State, now int64) LatestFile {
 			HistoryAsOf: r.HistoryAsOf, LotsAsOf: r.LotsAsOf, LastSale: r.Last, LastLot: r.LastLot,
 			Partial: r.Partial, PartialLots: r.PartialLots, ActiveBurst: r.ActiveBurst, Stale: r.Stale,
 		}
+		if d := r.DayNight; d.Day.Count+d.Night.Count > 0 {
+			it.DayNight = &LatestPeriod{
+				Day: d.Day.Median, Night: d.Night.Median, DaySales: d.Day.Count, NightSales: d.Night.Count,
+				Buy: d.BuyPeriod, Partial: d.Partial, Enough: d.Enough, Paired: d.Paired, Matches: d.Matches, Spread: d.Spread,
+				Cost: d.Cost, Gross: d.Gross, Gain: d.Gain, ROI: d.ROI, BuyLimit: d.BuyLimit, MeetsGoal: d.MeetsGoal,
+			}
+		}
+		if x := r.Scenario; x != nil {
+			it.Scenario = &LatestScenario{Cost: x.Cost, Gross: x.Gross, Fee: x.Fee, Gain: x.Gain, ROI: x.ROI, BuyLimit: x.BuyLimit, MeetsGoal: x.MeetsGoal}
+		}
 		if r.Trade != nil {
 			it.Trade = &LatestTrade{
+				Best: r.Trade.Best, StressGross: r.Trade.StressGross, StressGain: r.Trade.StressGain, BuyLimit: r.Trade.BuyLimit,
 				Qty: r.Trade.Qty, Cost: r.Trade.Cost, Gross: r.Trade.Gross, Fee: r.Trade.Fee,
 				Gain: r.Trade.Gain, ROI: r.Trade.ROI, Resell: r.Trade.Resell, BreakEven: r.Trade.BreakEven,
 				Qualifies: r.Trade.Qualifies, SoldAtTarget: r.Trade.SoldAtTarget,
@@ -379,10 +435,10 @@ func exportSyncBundle(dir string, db *Storage, st State, now int64) error {
 }
 
 func mergeSyncBundle(db *Storage, b SyncBundle, now int64) (int, error) {
-	return mergeWithEvents(db, b, now, nil)
+	return mergeWithEvents(db, b, now, nil, nil)
 }
 
-func mergeWithEvents(db *Storage, b SyncBundle, now int64, events func(Snapshot, Snapshot) []Event) (int, error) {
+func mergeWithEvents(db *Storage, b SyncBundle, now int64, events func(Snapshot, Snapshot) []Event, committed func(Snapshot)) (int, error) {
 	if b.Version != 1 {
 		return 0, errors.New("неизвестная версия облачных данных")
 	}
@@ -402,13 +458,25 @@ func mergeWithEvents(db *Storage, b SyncBundle, now int64, events func(Snapshot,
 		if err != nil {
 			return changed, err
 		}
-		if local.ID != "" && max(local.Checked, local.LotChecked) >= max(s.Checked, s.LotChecked) {
-			continue
+		if local.ID != "" {
+			// A later download can still be an older EXBO response. Never
+			// replace a newer book or history just because the other half
+			// was checked recently, or overwrite usable data with a failure.
+			if max(local.Checked, local.LotChecked) >= max(s.Checked, s.LotChecked) ||
+				s.HistoryAsOf < local.HistoryAsOf ||
+				s.LotChecked > 0 && s.LotsAsOf < local.LotsAsOf ||
+				s.Failure != "" && local.Failure == "" && local.Checked > 0 {
+				continue
+			}
 		}
 		// A partial page must not shorten a chart that was already collected
 		// on this machine. Only merge compatible records, never old live lots.
 		if s.HistoryPartial && len(local.Sales) > 0 && s.VariantSchema == local.VariantSchema {
-			s.Sales, _, _ = mergeSales(s.Sales, local.Sales)
+			var overlap bool
+			s.Sales, _, overlap = mergeSales(s.Sales, local.Sales)
+			if overlap && local.HistoryFrom > 0 && local.HistoryAsOf > 0 {
+				s.HistoryFrom = min(local.HistoryFrom, s.HistoryFrom)
+			}
 			s.normalize(now)
 		}
 		var feed []Event
@@ -419,6 +487,9 @@ func mergeWithEvents(db *Storage, b SyncBundle, now int64, events func(Snapshot,
 			return changed, err
 		}
 		changed++
+		if committed != nil {
+			committed(s)
+		}
 	}
 	return changed, nil
 }

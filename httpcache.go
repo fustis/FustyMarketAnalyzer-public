@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,30 +49,39 @@ func newCachedResponse(body []byte) *cachedResponse {
 // responseCache memoizes one JSON payload for a short TTL. The lock is held
 // while building so simultaneous requests share a single calculation.
 type responseCache struct {
-	mu    sync.Mutex
-	key   string
-	entry *cachedResponse
-	at    time.Time
+	generation atomic.Uint64
+	built      uint64
+	mu         sync.Mutex
+	key        string
+	entry      *cachedResponse
+	at         time.Time
 }
 
 func (c *responseCache) get(key string, ttl time.Duration, build func() ([]byte, error)) (*cachedResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entry != nil && c.key == key && time.Since(c.at) < ttl {
+	gen := c.generation.Load()
+	if c.built == gen && c.entry != nil && c.key == key && time.Since(c.at) < ttl {
 		return c.entry, nil
 	}
 	body, err := build()
 	if err != nil {
 		return nil, err
 	}
+	c.built = gen
 	c.key, c.entry, c.at = key, newCachedResponse(body), time.Now()
 	return c.entry, nil
 }
 
 func (c *responseCache) drop() {
-	c.mu.Lock()
-	c.key, c.entry, c.at = "", nil, time.Time{}
-	c.mu.Unlock()
+	// The collector holds App.mu while committing. Do not block it behind
+	// a potentially large JSON response. Any in-flight builder recorded
+	// the older generation and cannot satisfy the following request.
+	c.generation.Add(1)
+	if c.mu.TryLock() {
+		c.key, c.entry, c.at = "", nil, time.Time{}
+		c.mu.Unlock()
+	}
 }
 
 func (a *App) dropOffersCache() {
