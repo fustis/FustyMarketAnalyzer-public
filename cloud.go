@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.8.0"
+const appVersion = "1.9.0"
 
 // Secrets are accepted from the environment for headless CI runs and never
 // written to disk. Local desktop runs keep using the protected credentials file.
@@ -196,6 +196,8 @@ type LatestTrend struct {
 }
 
 type LatestTrade struct {
+	ConfirmedUntil int64   `json:"confirmed_until"`
+	RecentMoments  int     `json:"recent_moments"`
 	Best           bool    `json:"best"`
 	StressGross    int64   `json:"stress_gross"`
 	StressGain     int64   `json:"stress_gain"`
@@ -217,25 +219,33 @@ type LatestTrade struct {
 }
 
 type LatestPeriod struct {
-	Day        float64 `json:"day"`
-	Night      float64 `json:"night"`
-	DaySales   int     `json:"day_sales"`
-	NightSales int     `json:"night_sales"`
-	Buy        string  `json:"buy"`
-	Partial    bool    `json:"partial"`
-	Enough     bool    `json:"enough"`
-	Paired     int     `json:"paired"`
-	Matches    int     `json:"matches"`
-	Spread     float64 `json:"spread"`
-	Cost       int64   `json:"cost"`
-	Gross      int64   `json:"gross"`
-	Gain       int64   `json:"gain"`
-	ROI        float64 `json:"roi"`
-	BuyLimit   int64   `json:"buy_limit"`
-	MeetsGoal  bool    `json:"meets_goal"`
+	Watch        *WatchPrice `json:"watch,omitempty"`
+	PlanBuy      int64       `json:"plan_buy"`
+	PlanGain     int64       `json:"plan_gain"`
+	ForwardPairs int         `json:"forward_pairs"`
+	NetWins      int         `json:"net_wins"`
+	TimingOK     bool        `json:"timing_ok"`
+	Capped       bool        `json:"capped"`
+	Day          float64     `json:"day"`
+	Night        float64     `json:"night"`
+	DaySales     int         `json:"day_sales"`
+	NightSales   int         `json:"night_sales"`
+	Buy          string      `json:"buy"`
+	Partial      bool        `json:"partial"`
+	Enough       bool        `json:"enough"`
+	Paired       int         `json:"paired"`
+	Matches      int         `json:"matches"`
+	Spread       float64     `json:"spread"`
+	Cost         int64       `json:"cost"`
+	Gross        int64       `json:"gross"`
+	Gain         int64       `json:"gain"`
+	ROI          float64     `json:"roi"`
+	BuyLimit     int64       `json:"buy_limit"`
+	MeetsGoal    bool        `json:"meets_goal"`
 }
 
 type LatestScenario struct {
+	Capped    bool    `json:"capped"`
 	Cost      int64   `json:"cost"`
 	Gross     int64   `json:"gross"`
 	Fee       int64   `json:"fee"`
@@ -246,6 +256,7 @@ type LatestScenario struct {
 }
 
 type LatestItem struct {
+	Exit        *ExitLimits     `json:"exit,omitempty"`
 	QuoteUntil  int64           `json:"quote_until,omitempty"`
 	DayNight    *LatestPeriod   `json:"day_night,omitempty"`
 	Scenario    *LatestScenario `json:"scenario,omitempty"`
@@ -317,8 +328,8 @@ func buildLatest(st State, now int64) LatestFile {
 	}
 	for _, r := range st.Rows {
 		it := LatestItem{
-			QuoteUntil: r.QuoteUntil,
-			Key:        r.Key, ID: r.ID, Name: r.Name, Category: r.Cat, Pack: r.Pack, Variant: r.Variant,
+			QuoteUntil: r.QuoteUntil, Exit: r.Exit,
+			Key: r.Key, ID: r.ID, Name: r.Name, Category: r.Cat, Pack: r.Pack, Variant: r.Variant,
 			Quality: r.Quality, QualityRank: r.QualityRank,
 			Ask: r.Ask, Median: r.Median, Mean: r.Mean, Min: r.Min, Max: r.Max,
 			Sales: r.Sales, Hours: r.Hours, Volume: r.Volume, Stock: r.Stock, Offers: r.Offers,
@@ -336,16 +347,18 @@ func buildLatest(st State, now int64) LatestFile {
 		}
 		if d := r.DayNight; d.Day.Count+d.Night.Count > 0 {
 			it.DayNight = &LatestPeriod{
+				Watch: d.Watch, PlanBuy: d.PlanBuy, PlanGain: d.PlanGain, ForwardPairs: d.ForwardPairs, NetWins: d.NetWins, TimingOK: d.TimingOK, Capped: d.Capped,
 				Day: d.Day.Median, Night: d.Night.Median, DaySales: d.Day.Count, NightSales: d.Night.Count,
 				Buy: d.BuyPeriod, Partial: d.Partial, Enough: d.Enough, Paired: d.Paired, Matches: d.Matches, Spread: d.Spread,
 				Cost: d.Cost, Gross: d.Gross, Gain: d.Gain, ROI: d.ROI, BuyLimit: d.BuyLimit, MeetsGoal: d.MeetsGoal,
 			}
 		}
 		if x := r.Scenario; x != nil {
-			it.Scenario = &LatestScenario{Cost: x.Cost, Gross: x.Gross, Fee: x.Fee, Gain: x.Gain, ROI: x.ROI, BuyLimit: x.BuyLimit, MeetsGoal: x.MeetsGoal}
+			it.Scenario = &LatestScenario{Capped: x.Capped, Cost: x.Cost, Gross: x.Gross, Fee: x.Fee, Gain: x.Gain, ROI: x.ROI, BuyLimit: x.BuyLimit, MeetsGoal: x.MeetsGoal}
 		}
 		if r.Trade != nil {
 			it.Trade = &LatestTrade{
+				ConfirmedUntil: r.Trade.ConfirmedUntil, RecentMoments: r.Trade.RecentMoments,
 				Best: r.Trade.Best, StressGross: r.Trade.StressGross, StressGain: r.Trade.StressGain, BuyLimit: r.Trade.BuyLimit,
 				Qty: r.Trade.Qty, Cost: r.Trade.Cost, Gross: r.Trade.Gross, Fee: r.Trade.Fee,
 				Gain: r.Trade.Gain, ROI: r.Trade.ROI, Resell: r.Trade.Resell, BreakEven: r.Trade.BreakEven,

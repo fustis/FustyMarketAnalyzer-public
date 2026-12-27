@@ -109,6 +109,37 @@ def item_footer(item, generated):
     return f"Данные на {stamp} МСК{note}"
 
 
+def confirmed_offer(item, generated, now):
+    """Use the same window and book conditions as the manual shortlist."""
+    t, x = item.get("trade"), item.get("exit")
+    if not isinstance(t, dict) or not isinstance(x, dict):
+        return False
+    if item.get("stale") or item.get("partial_lots") or not (t.get("best") and t.get("qualifies")):
+        return False
+    marks = [generated, item.get("lots_as_of"), item.get("history_as_of")]
+    if not all(at and -120 <= now - at <= 1200 for at in marks):
+        return False
+    gross, cost, qty = t.get("gross", 0), t.get("cost", 0), t.get("qty", 0)
+    return (
+        min(item.get("quote_until", 0), x.get("rival_end", 0), t.get("end", 0)) > now + 60
+        and t.get("confirmed_until", 0) > now
+        and t.get("sold_at_target", 0) >= 3 and t.get("recent_moments", 0) >= 2
+        and 0 < gross <= min(x.get("max_gross", 0), x.get("book_max", 0), x.get("sales_max", 0))
+        and 0 < cost <= t.get("buy_limit", 0) and qty > 0 and item.get("pack") == qty
+        and t.get("fee", -1) >= 0 and gross - t["fee"] - cost == t.get("gain")
+        and t.get("stress_gain", 0) > 0 and 0 < t.get("stress_gross", 0) <= gross
+        and x.get("rival_amount", 0) > 0 and gross * x["rival_amount"] < qty * x.get("rival_total", 0)
+    )
+
+
+def timing_text(item):
+    p = item.get("day_night") or {}
+    if p.get("timing_ok") and p.get("plan_buy") and 0 < p.get("gross", 0) <= item["exit"]["max_gross"]:
+        buy, sell = ("днём", "ночью") if p.get("buy") == "day" else ("ночью", "днём")
+        return f"Брать {buy} до {rub(p['plan_buy'])}, выставить {sell} до {rub(p['gross'])} · МСК"
+    return "Преимущество дня или ночи не подтверждено."
+
+
 def cheap_text(item, generated):
     t = item.get("trade") or {}
     qty = int(t.get("qty") or item.get("pack") or 1)
@@ -118,15 +149,17 @@ def cheap_text(item, generated):
     unit_sell = float(t.get("resell") or 0)
     lines = [
         f"<b>Выгодный лот: {display_name(item)}</b>",
-        f"Купить: {rub(cost)} за {qty} шт ({rub(unit_buy)}/шт)",
-        f"Продать: {rub(gross)} ({rub(unit_sell)}/шт)",
+        f"Выкуп {rub(cost)} за {qty} шт ({rub(unit_buy)}/шт) · предел {rub(t.get('buy_limit'))}",
+        f"Выставить до {rub(gross)} ({rub(unit_sell)}/шт)",
+        timing_text(item),
+        f"При снижении до {rub(t.get('stress_gross'))} останется {rub(t.get('stress_gain'))}",
         f"Прибыль: <b>{rub(t.get('gain'))}</b> · доходность {num(t.get('roi'))}%",
         f"Спрос: {int(t.get('sold_at_target') or 0)} продаж по цене выхода за 24ч "
         f"({int(t.get('recent_at_target') or 0)} за 2ч)",
         f"Медиана: {rub(item.get('median'))}/шт · мин. выкуп: {rub(item.get('ask'))}/шт · "
         f"продаж: {int(item.get('sales') or 0)}",
         item_footer(item, generated),
-        "Это информация, не команда покупать; проверь цену в игре.",
+        "Перед покупкой сверь цены и лоты в игре.",
     ]
     return "\n".join(lines)
 
@@ -205,8 +238,7 @@ def build_alerts(previous, current, state, now):
         sales = int(item.get("sales") or 0)
         trade = item.get("trade")
         if (
-            isinstance(trade, dict)
-            and trade.get("qualifies")
+            confirmed_offer(item, generated, now)
             and float(trade.get("gain") or 0) >= MIN_CHEAP_GAIN
             and float(trade.get("roi") or 0) >= MIN_CHEAP_ROI
         ):

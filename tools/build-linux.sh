@@ -46,6 +46,7 @@ go vet "${flags[@]}" ./...
 if command -v node >/dev/null; then
     node --check web/app.js
     node --check web/resale.js
+    node --check web/manual.js
     node --check web/daynight.js
     node --check web/charts.js
 fi

@@ -606,6 +606,7 @@ func (a *App) work(t task) {
 	events := makeEvents(old, s, newMeta.rows, sales, lots)
 	if err == nil && len(newMeta.rows) > 0 {
 		s.LastLiquid = now
+		prioritizeDeals(&s, newMeta, old, now)
 	}
 	if err == nil && len(newMeta.rows) == 0 && s.LotChecked > 0 && !gift {
 		s.Next = now + 1800
@@ -666,6 +667,49 @@ func (a *App) feedStale(now int64) bool {
 		(a.newestLot > 0 && now-a.newestLot > staleFeedAfter)
 }
 
+// Cached rows can outlive a supporting transaction or the rival ask by
+// part of an age cycle. Invalidate recommendations without touching shared
+// pointers. The next recalculation can restore them with fresh evidence.
+func timedRow(r Row, now int64) Row {
+	if r.Trade == nil || r.QuoteUntil > now+60 && r.Trade.ConfirmedUntil > now {
+		return r
+	}
+	if r.Trade.Best {
+		t := *r.Trade
+		t.Best = false
+		r.Trade = &t
+	}
+	if r.Scenario != nil && r.Scenario.MeetsGoal {
+		s := *r.Scenario
+		s.MeetsGoal = false
+		r.Scenario = &s
+	}
+	r.DayNight.TimingOK, r.DayNight.MeetsGoal = false, false
+	r.DayNight.Watch = nil
+	r.DayNight.PlanBuy, r.DayNight.PlanGain = 0, 0
+	return r
+}
+
+// Bring the few actionable opportunities back through the normal quota-
+// controlled queue sooner. Do not retry an unchanged cached page on a fast
+// loop, override failure backoff or delay an existing earlier refresh.
+func prioritizeDeals(s *Snapshot, m *meta, previous Snapshot, now int64) {
+	if s.Failure != "" || s.Next <= now+120 || s.LotsAsOf <= previous.LotsAsOf && s.HistoryAsOf <= previous.HistoryAsOf {
+		return
+	}
+	for _, r := range m.rows {
+		if r.Trade == nil || !r.Trade.Best || r.Stale || r.QuoteUntil <= now+60 || r.Trade.ConfirmedUntil <= now {
+			continue
+		}
+		s.Next = now + 120
+		s.LotDue = s.Next
+		m.due = s.Next
+		for i := range m.rows {
+			m.rows[i].Next, m.rows[i].LotDue = s.Next, s.Next
+		}
+		return
+	}
+}
 func (a *App) state() State {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -721,11 +765,7 @@ func (a *App) state() State {
 				if r.QuoteUntil > 0 && r.QuoteUntil <= st.Now {
 					continue
 				}
-				if r.Trade != nil && r.Trade.Best && r.QuoteUntil <= st.Now+60 {
-					trade := *r.Trade
-					trade.Best = false
-					r.Trade = &trade
-				}
+				r = timedRow(r, st.Now)
 				st.Rows = append(st.Rows, r)
 			}
 			if len(st.Rows) > before {
@@ -757,7 +797,7 @@ func (a *App) detail(key string, span int64) (Detail, error) {
 	if ok {
 		for _, r := range m.rows {
 			if r.Key == key && !r.Stale && !a.feedStale(timestamp()) && (r.QuoteUntil == 0 || r.QuoteUntil > timestamp()) && timestamp()-min(r.LotsAsOf, r.HistoryAsOf) <= staleFeedAfter {
-				row = r
+				row = timedRow(r, timestamp())
 				break
 			}
 		}

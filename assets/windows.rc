@@ -1,8 +1,8 @@
 1 ICON "assets/fusty.ico"
 1 24 "assets/app.manifest"
 1 VERSIONINFO
-FILEVERSION 1,8,0,0
-PRODUCTVERSION 1,8,0,0
+FILEVERSION 1,9,0,0
+PRODUCTVERSION 1,9,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
 FILEOS 0x40004
@@ -15,11 +15,11 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "Fusty"
    VALUE "FileDescription", "Fusty's Market Analyzer"
-   VALUE "FileVersion", "1.8.0"
+   VALUE "FileVersion", "1.9.0"
    VALUE "InternalName", "FustyMarketAnalyzer"
    VALUE "OriginalFilename", "FustyMarketAnalyzer.exe"
    VALUE "ProductName", "Fusty's Market Analyzer"
-   VALUE "ProductVersion", "1.8.0"
+   VALUE "ProductVersion", "1.9.0"
   END
  END
  BLOCK "VarFileInfo"

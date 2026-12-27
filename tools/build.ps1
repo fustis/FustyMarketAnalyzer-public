@@ -14,7 +14,7 @@ try {
     go vet ./...
     if ($LASTEXITCODE) {throw 'go vet failed'}
     if (Get-Command node -ErrorAction SilentlyContinue) {
-        foreach ($script in 'web/app.js','web/charts.js','web/daynight.js','web/resale.js') {
+        foreach ($script in 'web/app.js','web/charts.js','web/daynight.js','web/resale.js','web/manual.js') {
             node --check $script
             if ($LASTEXITCODE) {throw 'Invalid JavaScript'}
         }

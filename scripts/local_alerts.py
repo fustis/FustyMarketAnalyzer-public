@@ -31,7 +31,16 @@ IMPROVE_FACTOR = 1.5
 def row_to_item(row):
     trend = row.get("Trend") or {}
     trade = row.get("Trade")
+    period = row.get("DayNight") or {}
     item = {
+        "exit": row.get("Exit"),
+        "quote_until": row.get("QuoteUntil") or 0,
+        "day_night": {
+            "buy": period.get("BuyPeriod"),
+            "timing_ok": period.get("TimingOK"),
+            "plan_buy": period.get("PlanBuy"),
+            "gross": period.get("Gross") or 0,
+        },
         "key": row.get("Key"),
         "id": row.get("ID"),
         "name": row.get("Name"),
@@ -66,6 +75,14 @@ def row_to_item(row):
     }
     if isinstance(trade, dict):
         item["trade"] = {
+            "best": bool(trade.get("Best")),
+            "confirmed_until": trade.get("ConfirmedUntil") or 0,
+            "recent_moments": trade.get("RecentMoments") or 0,
+            "end": trade.get("End") or 0,
+            "buy_limit": trade.get("BuyLimit") or 0,
+            "stress_gain": trade.get("StressGain") or 0,
+            "stress_gross": trade.get("StressGross") or 0,
+            "fee": trade.get("Fee", -1),
             "qualifies": bool(trade.get("Qualifies")),
             "gain": trade.get("Gain") or 0,
             "roi": trade.get("ROI") or 0,
@@ -92,6 +109,8 @@ def cheap_candidates(state):
         if gain < MIN_GAIN or roi < MIN_ROI:
             continue
         item = row_to_item(row)
+        if not alerts.confirmed_offer(item, state.get("Now"), int(time.time())):
+            continue
         key = str(item.get("key") or item.get("id") or "")
         if key:
             result[key] = {"item": item, "magnitude": gain}

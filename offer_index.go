@@ -89,6 +89,7 @@ func nextOfferChange(s Snapshot, now int64) int64 {
 			break
 		}
 		consider(x.Time)
+		consider(x.Time + 2*hour)
 		consider(x.Time + day)
 		consider(x.Time + 7*day)
 	}

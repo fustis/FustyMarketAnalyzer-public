@@ -10,6 +10,7 @@ import io
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import alerts  # noqa: E402
+import local_alerts  # noqa: E402
 
 
 def item(**overrides):
@@ -36,6 +37,16 @@ def item(**overrides):
     return base
 
 
+def with_proof(row, now=1797954000):
+    t = row["trade"]
+    proof = dict(t, best=True, fee=t.get("fee", 0), confirmed_until=now+800,
+                 end=now+3600, recent_moments=3, buy_limit=t["cost"]+1,
+                 stress_gain=t["gain"], stress_gross=t["gross"])
+    return dict(row, trade=proof, quote_until=now+3600, lots_as_of=now, history_as_of=now, pack=t["qty"],
+                exit=dict(rival_amount=1, rival_total=t["gross"]+100, rival_end=now+3600,
+                          max_gross=t["gross"], sales_max=t["gross"], book_max=t["gross"]))
+
+
 def current(items, generated=1797954000):
     return {"version": 1, "region": "RU", "generated_at": generated, "items": items}
 
@@ -55,6 +66,7 @@ class AlertsTest(unittest.TestCase):
         })
         prev = current([item(trade=None)])
         now = 1797954000
+        cheap = with_proof(cheap, now)
         out, state = alerts.build_alerts(prev, current([cheap]), {}, now)
         self.assertEqual([a["key"] for a in out], ["cheap:magma|Кач. 3 · +0#1"])
         self.assertIn("Выгодный лот", out[0]["text"])
@@ -65,14 +77,16 @@ class AlertsTest(unittest.TestCase):
             "roi": 9.235, "resell": 7665.67, "qualifies": True, "sold_at_target": 5,
             "recent_at_target": 5, "recent_sales": 7,
         })
-        low_out, _ = alerts.build_alerts(prev, current([low]), {}, now)
+        low_out, _ = alerts.build_alerts(prev, current([with_proof(low)]), {}, now)
         self.assertNotIn("cheap:magma|Кач. 3 · +0#1", [a["key"] for a in low_out])
         again, state = alerts.build_alerts(prev, current([cheap]), state, now + 60)
         self.assertEqual(again, [])
-        later, state = alerts.build_alerts(prev, current([cheap]), state, now + alerts.COOLDOWN_CHEAP + 1)
+        later_at = now + alerts.COOLDOWN_CHEAP + 1
+        later, state = alerts.build_alerts(prev, current([with_proof(cheap, later_at)], later_at), state, later_at)
         self.assertEqual(len(later), 1)
-        grew = dict(cheap, trade=dict(cheap["trade"], gain=30000))
-        sooner, _ = alerts.build_alerts(prev, current([grew]), state, now + alerts.COOLDOWN_CHEAP + 1000)
+        grew = dict(cheap, trade=dict(cheap["trade"], cost=79235, gain=30000))
+        sooner_at = now + alerts.COOLDOWN_CHEAP + 1000
+        sooner, _ = alerts.build_alerts(prev, current([with_proof(grew, sooner_at)], sooner_at), state, sooner_at)
         self.assertEqual(len(sooner), 1, "much better profit may bypass the cooldown")
 
     def test_sharp_move_and_trend(self):
@@ -94,6 +108,32 @@ class AlertsTest(unittest.TestCase):
         self.assertIn("+25,5%", move["text"])
         self.assertIn("Возможен спад", trend["text"])
         self.assertIn("вероятностная оценка", trend["text"])
+
+    def test_manual_shortlist_and_cloud_exclude_false_profit(self):
+        now = 1797954000
+        row = with_proof(item(trade={"gain": 5000, "qty": 1, "cost": 14000, "gross": 20000,
+                                     "fee": 1000, "sold_at_target": 4, "qualifies": True, "roi": 35}))
+        self.assertTrue(alerts.confirmed_offer(row, now, now))
+        self.assertIn("днём", alerts.timing_text(dict(row, day_night={
+            "timing_ok": True, "plan_buy": 13000, "gross": 20000, "buy": "night"})))
+        for bad in [dict(row, exit=None), dict(row, partial_lots=True),
+                    dict(row, exit=dict(row["exit"], rival_total=16000)),
+                    dict(row, trade=dict(row["trade"], stress_gain=-50)),
+                    dict(row, trade=dict(row["trade"], confirmed_until=now)),
+                    dict(row, trade=dict(row["trade"], best=False))]:
+            self.assertFalse(alerts.confirmed_offer(bad, now, now))
+        self.assertFalse(alerts.confirmed_offer(row, now, now+1201))
+        source = {"Key": "synthetic", "Now": now, "LotsAsOf": now, "HistoryAsOf": now,
+                  "QuoteUntil": now+3600, "Exit": row["exit"], "Pack": 1,
+                  "Trade": {"Best": True, "Qualifies": True, "RecentMoments": 2, "SoldAtTarget": 4,
+                            "End": now+3600, "ConfirmedUntil": now+800, "BuyLimit": 15000,
+                            "Cost": 14000, "Qty": 1, "Gross": 20000, "Fee": 1000, "Gain": 5000,
+                            "ROI": 35, "StressGross": 18000, "StressGain": 3100}}
+        state = {"Rows": [source], "Now": now}
+        with mock.patch("local_alerts.time.time", return_value=now):
+            self.assertIn("synthetic", local_alerts.cheap_candidates(state))
+            source["Trade"]["RecentMoments"] = 1
+            self.assertFalse(local_alerts.cheap_candidates(state))
 
     def test_filters_stale_and_small_volume(self):
         stale = item(stale=True, change_pct=99)
@@ -123,7 +163,7 @@ class AlertsTest(unittest.TestCase):
             with open(prev, "w", encoding="utf-8") as f:
                 json.dump(current([item()]), f)
             with open(cur, "w", encoding="utf-8") as f:
-                json.dump(current([cheap]), f)
+                json.dump(current([with_proof(cheap)]), f)
             rc = alerts.main(["--previous", prev, "--current", cur, "--state", state,
                               "--dry-run", "--now", "1797954000"])
             self.assertEqual(rc, 0)

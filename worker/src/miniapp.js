@@ -183,6 +183,17 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .badge.down{background:#40282a;color:var(--red)}
 .badge.warn{background:#352e25;color:var(--warn)}
 .tradeBox{border:1px solid #37452d;background:#253022;border-radius:12px;padding:11px 12px;margin:11px 0}
+.tradeBox.neutral{background:var(--field);border-color:var(--line)}
+.timePlan,.quickCheck{display:grid;gap:6px;border-top:1px solid var(--line);padding-top:10px;margin-top:8px;font-size:13px}
+.timePlan b,.quickCheck summary{color:var(--lime)}
+.quickCheck{display:block}
+.quickCheck summary{cursor:pointer;font-size:14px;padding:5px 0}
+.quickCheck small{display:block;color:var(--soft);font-size:12px;margin:6px 0}
+.quickFields{display:grid;grid-template-columns:1fr 1fr .8fr;gap:6px;font-size:11px;color:var(--soft)}
+.quickFields label{min-width:0}
+.quickFields input{color:var(--text);border:1px solid var(--line);background:var(--field);padding:8px 5px;width:100%;min-width:0;font:inherit;font-size:16px;border-radius:6px}
+.quickResult{margin:8px 0}
+.quickCheck .pair{display:flex;justify-content:space-between;font-size:13px;padding:2px 0}
 .tradeBox.negative{border-color:#493133;background:#352426}
 .pairs .pair{display:flex;justify-content:space-between;gap:12px;font-size:12.5px;padding:2.5px 0;line-height:1.5}
 .pairs .pair span{color:#b4c6a9}
@@ -507,7 +518,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
         changed=true;
         return;
       }
-      if(item.trade && item.trade.best && until<=now+60) {item.trade.best=false;changed=true;}
+      if(item.trade && item.trade.best && !bestOffer(item)) {item.trade.best=false;changed=true;}
+      if(item.day_night && item.day_night.timing_ok && (until<=now+60||!item.trade||!(item.trade.confirmed_until>now))){
+        item.day_night.timing_ok=false;item.day_night.meets_goal=false;changed=true;
+      }
       next.push(item);
     });
     if(changed)state.data.items=next;
@@ -552,7 +566,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   function buyIdea(item) {
     var t = item.trend || {};
     var ask = Number(item.ask) || 0, med = Number(item.median) || 0, target = Number(t.target) || 0;
-    return resaleUseful(item) && t.direction === 'up' && Number(t.projected_pct) >= 2 && ask > 0 && ask <= med &&
+    return bestOffer(item) && resaleUseful(item) && t.direction === 'up' && Number(t.projected_pct) >= 2 && ask > 0 && ask <= med &&
       item.scenario && item.scenario.gain > 0 && (!cfg().budget || item.scenario.cost <= cfg().budget);
   }
   function fallIdea(item) {
@@ -567,7 +581,16 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     return ok && (Number(item.sales) || 0) >= 5;
   }
   function bestOffer(x) {
-    return x && !x.stale && !x.partial_lots && x.trade && x.trade.best && x.trade.qualifies && x.quote_until > serverNow()+60;
+    var t=x&&x.trade,v=x&&x.exit,now=serverNow();
+    return !!(t&&v&&!x.stale&&!x.partial_lots&&t.best&&t.qualifies&&t.gain>0&&t.stress_gain>0&&t.stress_gross<=t.gross&&
+      x.quote_until>now+60&&t.end>now+60&&v.rival_end>now+60&&v.rival_amount>0&&v.rival_total>0&&
+      t.sold_at_target>=3&&t.recent_moments>=2&&t.confirmed_until>now&&t.cost>0&&t.cost<=t.buy_limit&&
+      t.gross<=Math.min(v.book_max,v.sales_max,v.max_gross)&&t.gross-t.fee-t.cost===t.gain);
+  }
+  function waitingPrice(item){
+    var d=item.day_night,w=d&&d.watch,t=item.trade,x=item.exit,now=serverNow();
+    return !!(w&&d.timing_ok&&x&&t&&!t.best&&!item.partial_lots&&!item.stale&&item.quote_until>now+60&&t.confirmed_until>now&&
+      w.matches>=2&&w.buy>0&&w.buy<t.cost&&w.sell<=Math.min(d.gross,x.own_max,x.max_gross)&&w.stress_gain>0&&w.gain>0);
   }
   function profitCount() { return items().filter(bestOffer).length; }
   function byName(a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ru'); }
@@ -603,6 +626,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   function flipRows() {
     var rows = items().filter(function (x) { return x && !x.stale && queryMatch(x); });
     if (state.flip === 'best') rows = rows.filter(bestOffer);
+    else if (state.flip === 'watch') rows=rows.filter(function(x){return waitingPrice(x)&&(state.period==='any'||state.period===x.day_night.buy);});
     else if (state.flip === 'period') rows = rows.filter(function (x) { return x.day_night && (state.period === 'any' || state.period === x.day_night.buy); });
     else if (state.flip === 'buy') rows = rows.filter(buyIdea);
     else if (state.flip === 'fall') rows = rows.filter(fallIdea);
@@ -610,6 +634,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     else rows = rows.filter(function (x) { return x.trade && isFinite(Number(x.trade.gain)); });
     var s = state.flipSort;
     rows.sort(function (a, b) {
+      if (state.flip === 'watch') {
+        function score(item) { var w=item.day_night.watch;return s==='gain'?w.gain:s==='safe'?w.stress_gain:w.buy/item.trade.cost; }
+        return score(b)-score(a)||byName(a,b);
+      }
       if (state.flip === 'period') {
         var da = a.day_night, db = b.day_night;
         function value(p) { return p.enough && p.buy && p.gross ? (Number(p[s]) || 0) : -1e20; }
@@ -646,7 +674,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       return p >= 100000 && queryMatch(x);
     });
     if (state.art === 'plus10') rows = rows.filter(function (x) { var u = upgradeOf(x); return u !== null && u >= 10; });
-    else if (state.art === 'profit') rows = rows.filter(function (x) { return x.trade && x.trade.qualifies && Number(x.trade.gain) > 0; });
+    else if (state.art === 'profit') rows = rows.filter(bestOffer);
     else if (state.art === 'up') rows = rows.filter(function (x) { return Number(x.change_pct) > 0 || (x.trend && x.trend.direction === 'up'); });
     else if (state.art === 'down') rows = rows.filter(function (x) { return Number(x.change_pct) < 0 || (x.trend && x.trend.direction === 'down'); });
     var s = state.artSort;
@@ -775,7 +803,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       html += '<div class="signalWhy">Средняя ошибка ' + fmt(tr.model_error,1) + '% · при неизменной цене ' + fmt(tr.baseline_error,1) + '%</div>';
     }
     if (tr.trials < 4) html += '<span class="warnChip">Мало проверок</span>';
-    if (item.scenario) html += '<div class="signalWhy">Выставить лот за ' + rub(item.scenario.gross) + ' · после затрат ' + signedRub(item.scenario.gain) + '</div>';
+    if (item.scenario&&bestOffer(item)&&item.scenario.gross<=item.exit.max_gross) html += '<div class="signalWhy">Выставить лот за ' + rub(item.scenario.gross) + ' · после затрат ' + signedRub(item.scenario.gain) + '</div>';
     if (tr.why) html += '<div class="signalWhy">' + esc(tr.why) + '</div>';
     html += '</div>';
     return html;
@@ -783,23 +811,89 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   function pairHtml(label, value) {
     return '<div class="pair"><span>' + label + '</span><b>' + value + '</b></div>';
   }
+  function timingHtml(item){
+    var p=item.day_night;
+    if(!p||!p.enough)return '<small>Мало продаж для сравнения дня и ночи</small>';
+    var day=p.buy==='day';
+    if(waitingPrice(item)){
+      var w=p.watch;
+      return '<span class="timePlan"><span>Брать '+(day?'днём':'ночью')+' до <b>'+rub(w.buy)+'</b></span>'+
+        '<span>Выставить '+(day?'ночью':'днём')+' до <b>'+rub(w.sell)+'</b></span>'+
+        '<small>Цены совпали в '+w.matches+' из '+p.forward_pairs+' пар · МСК</small></span>';
+    }
+    if(bestOffer(item)&&p.timing_ok&&p.plan_buy>0&&p.gross>0&&item.exit&&p.gross<=item.exit.max_gross){
+      return '<span class="timePlan"><span>Брать '+(day?'днём':'ночью')+' до <b>'+rub(p.plan_buy)+'</b></span>'
+        +'<span>Выставить '+(day?'ночью':'днём')+' до <b>'+rub(p.gross)+'</b></span>'
+        +'<small>В плюс '+fmt(p.net_wins,0)+' из '+fmt(p.forward_pairs,0)+' раз · МСК</small></span>';
+    }
+    return '<small>'+(p.buy?(day?'Днём дешевле, ночью дороже':'Ночью дешевле, днём дороже'):'Цены равны')+
+      ' · устойчивой выгоды нет</small><small>За лот по медиане · день '+rub(p.day*item.pack)+' · ночь '+rub(p.night*item.pack)+'</small>';
+  }
+
+  // Local draft only. A changed listing must never silently inherit input
+  // from a previous purchase. Values in these fields are whole-lot totals.
+  var draft=null;
+  function checkKey(item){
+    var x=item.exit,t=item.trade,c=cfg();
+    return JSON.stringify([item.key,t.start,t.end,t.cost,t.gross,t.stress_gross,t.buy_limit,x.rival_total,x.rival_amount,x.rival_end,c.fee,c.extra,c.step,c.min_roi,c.min_profit,c.budget]);
+  }
+  function draftResult(item,values){
+    if(!bestOffer(item))return '<b class="minus">Цены изменились. Сверь лот заново.</b>';
+    if(!values.every(function(n){return Number.isSafeInteger(n)&&n>0&&n<=1e13;}))return 'Введи целые цены и количество.';
+    var t=item.trade,c=cfg(),cost=values[0],rival=values[1],size=values[2],step=Number(c.step||1);
+    var diff=BigInt(rival)-BigInt(step)*BigInt(size);
+    if(diff<=0n)return '<b class="minus">Цена не покрывает шаг.</b>';
+    var gross=Math.min(t.gross,item.exit.max_gross,Number(diff*BigInt(item.pack)/BigInt(size)));
+    if(gross<=0)return '<b class="minus">Нет цены выхода.</b>';
+    function net(n){
+      var feePct=Number(c.fee||0);
+      var points=Math.round(feePct*100);
+      var tax=Math.abs(feePct*100-points)>1e-8?Math.ceil(n*feePct/100-1e-8):Number((BigInt(n)*BigInt(points)+9999n)/10000n);
+      return n-tax-Number(c.extra||0);
+    }
+    var proceeds=net(gross),gain=proceeds-cost,worst=net(Math.min(gross,t.stress_gross));
+    var limit=Math.max(0,Math.min(t.buy_limit,worst-1,Number(c.budget)||Infinity,proceeds-Math.max(1,c.min_profit||0),Math.floor(proceeds/(1+Number(c.min_roi||0)/100)+1e-8)));
+    var ok=cost<=limit;
+    return pairHtml('Выкуп до',rub(limit))+pairHtml('Выставить до',rub(gross))+
+      pairHtml('После затрат',signedRub(gain))+pairHtml('При снижении',signedRub(worst-cost))+
+      '<b class="'+(ok?'plus':'minus')+'">'+(ok?'Проходит по цене и спросу':gain<=0?'Покупка не окупается':'Выше предела покупки')+'</b>';
+  }
+  function quickCheck(item){
+    var active=draft&&draft.key===item.key;
+    if(active&&draft.sig!==checkKey(item))return '<div class="reasonBox"><p>Цены изменились. Прошлый расчёт сброшен.</p><button class="subtle" data-act="reset-check">Сверить заново</button></div>';
+    var values=active?draft.values:[item.trade.cost,item.exit.rival_total,item.exit.rival_amount];
+    var names=['Выкуп, ₽','Конкурент, ₽','В нём, шт.'];
+    return '<details class="quickCheck"'+(active?' open':'')+'><summary>Сверить цены в игре</summary>'+
+      '<small>Введи полную цену и количество у самого дешёвого за штуку конкурента после выкупа.</small><div class="quickFields">'+
+      values.map(function(value,i){return '<label>'+names[i]+'<input type="number" inputmode="numeric" min="1" step="1" value="'+(Number.isFinite(value)?value:'')+'" data-quantity="'+i+'"></label>';}).join('')+
+      '</div><div class="quickResult" aria-live="polite">'+draftResult(item,values)+'</div><button class="subtle" data-act="reset-check">Как в API</button></details>';
+  }
+  document.addEventListener('input',function(e){
+    if(!e.target.hasAttribute('data-quantity'))return;
+    var box=e.target.closest('.quickCheck'),item=findItem(state.selected);
+    if(!box||!item||!bestOffer(item))return;
+    var values=Array.from(box.querySelectorAll('input')).map(function(el){return el.valueAsNumber});
+    draft={key:item.key,sig:checkKey(item),values:values};
+    box.querySelector('.quickResult').innerHTML=draftResult(item,values);
+  });
   function tradeHtml(item) {
     var t = item.trade;
     var html = '';
     if (t) {
       var gain = Number(t.gain) || 0, roi = Number(t.roi) || 0;
-      html += '<div class="tradeBox' + (gain >= 0 ? '' : ' negative') + '">';
-      html += '<div class="between small"><span>Расчёт перепродажи</span>' + (t.qualifies ? '<span class="badge up">Цель достигнута</span>' : '') + '</div>';
+      html += '<div class="tradeBox' + (gain<0?' negative':bestOffer(item)?'':' neutral') + '">';
+      html += '<div class="between small"><span>Расчёт перепродажи</span>' + (bestOffer(item) ? '<span class="badge up">По цели</span>' : '<span>Для сравнения</span>') + '</div>';
       html += '<div class="pairs">';
       html += pairHtml('Купить лот', rub(t.cost));
       html += pairHtml('Продать лот', rub(t.gross) + (Number(t.qty) > 1 ? ' · ' + fmt(t.qty, 0) + ' шт' : ''));
       html += pairHtml('Комиссия и расходы', rub(t.fee));
+      if (item.exit) html+=pairHtml('Конкурент ×'+fmt(item.exit.rival_amount,0),rub(item.exit.rival_total));
       if (t.buy_limit) html += pairHtml('Предел выкупа', rub(t.buy_limit));
       if (t.stress_gross) html += pairHtml('При продаже за ' + rub(t.stress_gross), signedRub(t.stress_gain));
-      html += pairHtml('Чистыми после комиссии', '<b class="' + (gain >= 0 ? 'plus' : 'minus') + '">' + signedRub(gain) + '</b>');
-      html += pairHtml('Доходность', '<b class="' + (roi >= 0 ? 'plus' : 'minus') + '">' + pct(roi) + '</b>');
+      html += pairHtml('Чистыми после комиссии', '<b class="' + (gain<0?'minus':bestOffer(item)?'plus':'') + '">' + signedRub(gain) + '</b>');
+      html += pairHtml('Доходность', '<b class="' + (roi<0?'minus':bestOffer(item)?'plus':'') + '">' + pct(roi) + '</b>');
       if (Number(t.recent_at_target)) html += pairHtml('Сделок по цене цели', fmt(t.recent_at_target, 0) + ' из ' + fmt(t.recent_sales || 0, 0));
-      html += '</div></div>';
+      html += '</div>' + (bestOffer(item)?quickCheck(item):'')+'</div>';
     }
     if (item.reason) html += '<div class="reasonBox"><span>Почему так</span><p>' + esc(item.reason) + '</p></div>';
     return html;
@@ -833,7 +927,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     h += '</div>';
     h += '<div class="extraLine">Диапазон цен: ' + rub(item.min) + ' — ' + rub(item.max) + ' · часов активности: ' + fmt(item.hours || 0, 0) + (isFavorite(item.id) ? '' : '') + '</div>';
     h += sparkHtml(item.chart);
-    h += periodsHtml(item.day_night);
+    h += periodsHtml(item);
     h += signalHtml(item);
     h += tradeHtml(item);
     h += itemFoot(item);
@@ -899,40 +993,49 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     return p.buy === 'day' ? 'День → ночь' : p.buy === 'night' ? 'Ночь → день' : (p.day_sales && p.night_sales ? 'Цены равны' : 'Мало данных');
   }
   function periodResult(p) { return !!(p.enough && p.buy && p.gross > 0); }
-  function periodsHtml(p) {
+  function periodsHtml(item) {
+    var p=item.day_night;
     if (!p) return '';
     var html='<section class="periodBox"><div class="between small"><b>День и ночь</b><span>7 суток · МСК · за шт.</span></div>'
       +'<div class="periodTiles"><div><span>День · 08–22</span><strong>'+periodPrice(p,'day')+'</strong><span>Сделок '+fmt(p.day_sales,0)+'</span></div>'
       +'<div><span>Ночь · 22–08</span><strong>'+periodPrice(p,'night')+'</strong><span>Сделок '+fmt(p.night_sales,0)+'</span></div></div>';
     html+=pairHtml(periodDirection(p),p.buy?pct(p.spread):'—');
     if(periodResult(p)){
-      html+=pairHtml('Предел выкупа лота',rub(p.buy_limit));
-      html+=pairHtml('Если купить сейчас за '+rub(p.cost),'<b class="'+(p.gain>0?'plus':'minus')+'">'+signedRub(p.gain)+'</b>');
-      html+='<div class="signalWhy">Продажа за '+rub(p.gross)+' по более высокой медиане с учётом шага. Прибыль после затрат за весь лот.</div>';
+      if(p.timing_ok)html+=timingHtml(item);
+      html+=pairHtml('Если купить сейчас за '+rub(p.cost),'<b class="'+(p.gain<0?'minus':p.meets_goal&&bestOffer(item)?'plus':'')+'">'+signedRub(p.gain)+'</b>');
+      html+='<div class="signalWhy">Продажа за '+rub(p.gross)+' с учётом шага, цен конкурентов и последних сделок. Все расходы учтены.</div>';
     }else if(!p.enough){html+='<div class="signalWhy">Пока мало сделок для расчёта.</div>';}
-    if(p.paired)html+=pairHtml('Совпало по парам дня и ночи',fmt(p.matches,0)+' из '+fmt(p.paired,0));
+    if(p.forward_pairs)html+=pairHtml('Пар в плюс после затрат',fmt(p.net_wins,0)+' из '+fmt(p.forward_pairs,0));
     if(p.partial)html+='<span class="warnChip">Часть истории</span>';
     return html+'</section>';
   }
   function resaleCards(rows) {
-    var period=state.flip==='period';
+    var period=state.flip==='period',watch=state.flip==='watch';
     var shown=rows.slice(0,state.pageLimit);
-    var html=period?'<div class="chips periodChips">'+[['any','Все'],['day','Дешевле днём'],['night','Дешевле ночью']].map(function(z){
+    var hint=watch?'Расчёт на случай снижения за целый лот. День 08–22, ночь 22–08 МСК.':'Медианы за штуку за 7 суток по МСК. День с 08:00 до 22:00.';
+    var html=period||watch?'<div class="chips periodChips">'+[['any','Все'],['day','Дешевле днём'],['night','Дешевле ночью']].map(function(z){
       return '<button class="chip'+(state.period===z[0]?' active':'')+'" data-period="'+z[0]+'">'+z[1]+'</button>';
-    }).join('')+'</div><p class="pageSub">Медианы за штуку за 7 суток по МСК. День с 08:00 до 22:00.</p>':'<p class="pageSub">По цене выхода или дороже продано от трёх пачек за сутки, из них хотя бы одна за 2 часа. Учитываем комиссию и расходы.</p>';
-    if(!rows.length)return html+'<div class="empty">'+(period?'Нет подходящих данных за день и ночь.':'Сейчас нет лотов с подтверждённым спросом по твоей цели.')+'</div>';
+    }).join('')+'</div><p class="pageSub">'+hint+'</p>':'<p class="pageSub">По цене выхода или дороже продано от трёх пачек за сутки, из них две в разное время за 2 ч. День 08–22, ночь 22–08 МСК. Цены за лот.</p>';
+    if(!rows.length)return html+'<div class="empty">'+(watch?'Пока нет подтверждённых планов.':period?'Нет подходящих данных за день и ночь.':'Сейчас нет лотов с подтверждённым спросом по твоей цели.')+'</div>';
     html+='<div class="resaleGrid">'+shown.map(function(item){
       var p=item.day_night,t=item.trade;
+      if(watch){
+        return '<button type="button" class="resaleCard" data-key="'+esc(item.key)+'"><strong>'+esc(item.name)+' ×'+fmt(item.pack,0)+'</strong>'+
+          '<span>Сейчас '+rub(t.cost)+' · ждать снижения</span>'+timingHtml(item)+
+          '<small>По плану '+signedRub(p.watch.gain)+' · при снижении '+signedRub(p.watch.stress_gain)+'</small></button>';
+      }
       var ok=period?periodResult(p):true;
       var gain=period?p.gain:t.gain;
       var gainText=ok?signedRub(gain):'—';
-      var html='<button type="button" class="resaleCard" data-key="'+esc(item.key)+'"><span class="between"><strong>'+esc(item.name)+'</strong><b class="'+(ok&&gain>0?'plus':ok&&gain<0?'minus':'')+'">'+gainText+'</b></span>'
+      var html='<button type="button" class="resaleCard" data-key="'+esc(item.key)+'"><span class="between"><strong>'+esc(item.name)+'</strong><b class="'+(ok&&gain>0&&(!period||p.meets_goal&&bestOffer(item))?'plus':ok&&gain<0?'minus':'')+'">'+gainText+'</b></span>'
        +'<small>×'+fmt(item.pack||1,0)+(item.variant?' · '+esc(item.variant):'')+'</small>';
       if(period){
         html+='<span class="between"><span class="day">День '+periodPrice(p,'day')+'</span><span class="night">Ночь '+periodPrice(p,'night')+'</span></span>';
         html+='<small>'+periodDirection(p)+(p.partial?' · часть истории':'')+(p.enough?'':' · мало сделок')+'</small>';
       }else{
         html+='<span class="between"><span>Купить '+rub(t.cost)+'</span><span>Продать '+rub(t.gross)+'</span></span>'
+          +'<small>Предел покупки '+rub(t.buy_limit)+' · конкурент ×'+fmt(item.exit.rival_amount,0)+' за '+rub(item.exit.rival_total)+'</small>'
+          +timingHtml(item)
           +'<small>За 2 ч от цены выхода · '+fmt(t.recent_at_target,0)+' из '+fmt(t.recent_sales,0)+' продаж</small>'
           +'<small>При продаже за '+rub(t.stress_gross)+' останется '+signedRub(t.stress_gain)+'</small>';
       }
@@ -942,12 +1045,13 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   }
 
   function flipSortPairs() {
+    if (state.flip === 'watch') return [['near','Близко к лимиту'],['gain','По плану'],['safe','При снижении цены']];
     if (state.flip === 'period') return [['gain','По прибыли'],['spread','По разнице цен'],['roi','По доходности']];
     if (state.flip === 'best') return [['safe','При снижении цены'],['gain','По прибыли'],['roi','По доходности'],['cost','По стоимости'],['demand','По спросу']];
     if (state.flip === 'buy' || state.flip === 'fall') return [['projected', 'По прогнозу'], ['potential', 'По потенциалу'], ['gain', 'По прибыли'], ['cost', 'По стоимости'], ['demand', 'По спросу']];
     return [['gain', 'По прибыли'], ['roi', 'По доходности'], ['cost', 'По стоимости'], ['demand', 'По спросу']];
   }
-  function defaultFlipSort(flip) { return flip === 'best' ? 'safe' : flip === 'buy' || flip === 'fall' ? 'projected' : 'gain'; }
+  function defaultFlipSort(flip) { return flip === 'watch' ? 'near' : flip === 'best' ? 'safe' : flip === 'buy' || flip === 'fall' ? 'projected' : 'gain'; }
   function updatePageBody() {
     var box = document.getElementById('pageBody');
     if (!box || !state.data) return;
@@ -958,7 +1062,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   // Page renderers keep controls outside #pageBody so typing/searching does not rebuild the input.
   function flipTableOnly() {
     var rows = flipRows();
-    if (state.flip==='best'||state.flip==='period') return resaleCards(rows);
+    if (state.flip==='best'||state.flip==='watch'||state.flip==='period') return resaleCards(rows);
     var isBuy = state.flip === 'buy';
     var html = '';
     if (state.flip === 'buy' || state.flip === 'fall') {
@@ -992,8 +1096,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
           + '<td>' + tableIdentity(item) + '</td>'
           + '<td>' + rub(t.cost) + '</td>'
           + '<td>' + rub(t.gross) + '<span class="cellSub">' + fmt(t.qty || 1, 0) + ' шт</span></td>'
-          + '<td><b class="' + (gain >= 0 ? 'plus' : 'minus') + '">' + signedRub(gain) + '</b></td>'
-          + '<td class="' + (roi >= 0 ? 'plus' : 'minus') + '">' + pct(roi) + '</td>'
+          + '<td><b class="' + (gain<0?'minus':bestOffer(item)?'plus':'') + '">' + signedRub(gain) + '</b></td>'
+          + '<td class="' + (roi<0?'minus':bestOffer(item)?'plus':'') + '">' + pct(roi) + '</td>'
           + '<td>' + fmt(t.recent_at_target || 0, 0) + '<span class="cellSub">из ' + fmt(t.recent_sales || 0, 0) + '</span></td>'
           + '<td>' + fmt(item.sales || 0, 0) + '</td>'
           + '<td>' + fmt(item.offers || 0, 0) + '</td></tr>';
@@ -1012,7 +1116,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       var chg = Number(item.change_pct) || 0;
       var t = item.trade;
       var resale = t
-        ? '<b class="' + (Number(t.gain) >= 0 ? 'plus' : 'minus') + '">' + signedRub(t.gain) + '</b><span class="cellSub">' + pct(t.roi) + '</span>'
+        ? '<b class="' + (Number(t.gain)<0?'minus':bestOffer(item)?'plus':'') + '">' + signedRub(t.gain) + '</b><span class="cellSub">' + pct(t.roi) + '</span>'
         : '<span class="muted">—</span>';
       return '<tr data-key="' + esc(item.key) + '">'
         + '<td>' + tableIdentity(item) + '</td>'
@@ -1052,7 +1156,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 
   function flipPage() {
     var html = '<div class="pageHead"><h1>Перепродажа</h1><p class="pageSub">Расчёт за весь лот. Комиссия ' + fmt(fee(), 0) + '%.</p></div>';
-    html += pageControls('data-flip', [['best', 'Лучшие'], ['period', 'День и ночь'], ['buy', 'На рост'], ['fall', 'Может упасть'], ['profit', 'По цели'], ['all', 'Все расчёты']], state.flip, 'flipSort', flipSortPairs(), state.flipSort, 'Поиск в таблице');
+    html += pageControls('data-flip', [['best', 'Лучшие'], ['watch', 'Ждать цены'], ['period', 'День и ночь'], ['buy', 'На рост'], ['fall', 'Может упасть'], ['profit', 'По цели'], ['all', 'Все расчёты']], state.flip, 'flipSort', flipSortPairs(), state.flipSort, 'Поиск в таблице');
     html += '<div id="pageBody">' + flipTableOnly() + '</div>';
     return html;
   }
@@ -1139,6 +1243,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     document.getElementById('toast').hidden=true;
     var item = findItem(key);
     if (!item) return;
+    draft=null;
     state.selected = key;
     if (state.view === 'market' && isWide()) {
       markSelected();
@@ -1212,6 +1317,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
   function showGate(mode, reason) {
     state.authorized = false;
     state.data=null;
+    draft=null;
     state.selected=null;
     state.session=null;
     ['view','summary','sheetBody'].forEach(function(id){var el=document.getElementById(id);if(el)el.replaceChildren();});
@@ -1361,6 +1467,7 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
     if (target.hasAttribute('data-close')) { closeSheet(); return; }
     if (target.hasAttribute('data-act')) {
       var act = target.getAttribute('data-act');
+      if (act === 'reset-check') { draft=null;render();return; }
       if (act === 'refresh') { load(true); return; }
       if (act === 'gate-retry') { boot(); return; }
       if (act === 'more-market') { state.limit += 120; render(); return; }

@@ -230,7 +230,7 @@ const MINIAPP_FIELDS = [
   "ask", "median", "mean", "min", "max", "sales", "hours", "volume", "stock", "offers",
   "total_lots", "read_lots", "change_pct", "chart", "stale", "trend", "trade", "reason",
   "checked", "lot_checked", "history_as_of", "lots_as_of", "last_sale", "last_lot",
-  "partial", "partial_lots", "active_burst", "quote_until", "day_night", "scenario",
+  "partial", "partial_lots", "active_burst", "quote_until", "day_night", "scenario", "exit",
 ];
 
 function slimItem(item) {
@@ -434,8 +434,59 @@ function laptopActive(pushed, now) {
   return data.items.some((x) => freshItem(x, data.generated_at, now));
 }
 
+// Guard against a cached pre-1.9 snapshot, expiring proof and partially
+// upgraded publishers. Do not mutate the memoised data across requests.
+function validQuote(item, now, step = 1) {
+  const x = item.exit, t = item.trade;
+  if (!t || !x || !(t.gross > 0) || !(t.qty === item.pack && t.qty > 0) ||
+      !(x.rival_amount > 0 && x.rival_total > 0 && x.rival_end > now)) return false;
+  return t.gross <= Math.min(x.max_gross, x.book_max, x.sales_max) &&
+    t.gross + step * t.qty <= x.rival_total / x.rival_amount * t.qty + 1e-8 &&
+    t.gross - t.fee - t.cost === t.gain;
+}
+
+function safeOffer(item, now) {
+  const t = item.trade;
+  return !!(t?.best && t.qualifies && !item.partial_lots && !item.stale &&
+    t.cost > 0 && t.cost <= t.buy_limit && t.gain > 0 && t.stress_gain > 0 && t.stress_gross <= t.gross &&
+    t.sold_at_target >= 3 && t.recent_moments >= 2 && t.confirmed_until > now &&
+    item.quote_until > now + 60 && item.exit?.rival_end > now + 60 && t.end > now + 60);
+}
+
+function watchPrice(item) {
+  const d = item.day_night, w = d?.watch;
+  if (!w || !d.timing_ok || !item.trade || item.trade.best || !item.exit) return null;
+  return w.matches >= 2 && w.matches <= d.forward_pairs && w.buy > 0 && w.buy <= d.plan_buy &&
+    w.buy < item.trade.cost && w.sell <= Math.min(d.gross, item.exit.own_max, item.exit.max_gross) &&
+    w.gain > 0 && w.stress_gain > 0 ? w : null;
+}
+
+function checkedQuote(item, now, step) {
+  const ok = validQuote(item, now, step);
+  const best = ok && safeOffer(item, now);
+  const data = { ...item };
+  if (item.trade) {
+    if (!ok) {
+      data.trade = null;
+      data.reason = "Пока нет проверенной цены выхода.";
+    } else if (item.trade.best && !best) data.trade = { ...item.trade, best: false };
+  }
+  if (item.scenario && (!ok || !(item.scenario.gross <= item.exit.max_gross))) data.scenario = null;
+  const p = item.day_night;
+  if (p?.gross && (!ok || p.gross > item.exit.max_gross)) {
+    data.day_night = { ...p, gross: 0, buy_limit: 0, gain: 0, roi: 0, plan_buy: 0, plan_gain: 0, timing_ok: false, meets_goal: false };
+  } else if (p?.timing_ok && !(ok && !item.partial_lots && item.quote_until > now+60 &&
+    item.trade.confirmed_until > now && p.enough && p.plan_buy > 0 && p.plan_buy <= p.buy_limit &&
+    p.net_wins >= 2 && p.net_wins * 2 > p.forward_pairs && p.gross > p.plan_buy)) {
+    data.day_night = { ...p, timing_ok: false, meets_goal: false };
+  }
+  if (p?.watch && !watchPrice(data)) data.day_night = { ...data.day_night, watch: null };
+  return data;
+}
+
 function visibleLatest(data, now) {
-  const items = data.items.filter((item) => freshItem(item, data.generated_at, now));
+  const items = data.items.filter((item) => freshItem(item, data.generated_at, now))
+    .map((item) => checkedQuote(item, now, data.config?.step || 1));
   return { ...data, items, hidden_stale: data.items.length - items.length };
 }
 
@@ -644,6 +695,22 @@ function findItems(latest, query) {
   return found.map((x) => x.item);
 }
 
+function timingLine(item) {
+  const p = item.day_night;
+  if (!p?.enough) return "Мало продаж для сравнения дня и ночи.";
+  if (!p.buy) return "Днём и ночью цена одинакова.";
+  const day = p.buy === "day";
+  const direction = day ? "День → ночь" : "Ночь → день";
+  const w = watchPrice(item);
+  if (w) {
+    return `Ждать снижения · ${direction} МСК · брать ${day ? "днём" : "ночью"} до ${rub(w.buy)} · выставить ${day ? "ночью" : "днём"} до ${rub(w.sell)}. Цены встречались в ${w.matches} из ${p.forward_pairs} пар.`;
+  }
+  if (item.trade?.best && p.timing_ok && p.plan_buy && p.gross) {
+    return `${direction} МСК · брать ${day ? "днём" : "ночью"} до ${rub(p.plan_buy)} · выставить ${day ? "ночью" : "днём"} до ${rub(p.gross)} · в плюс ${p.net_wins} из ${p.forward_pairs} раз`;
+  }
+  return `${direction} по медианам · преимущество после затрат не подтверждено.`;
+}
+
 function priceDetail(item, generated, minROI = MIN_ROI) {
   const lines = [`<b>${displayName(item)}</b>`];
   const trend = item.trend || {};
@@ -670,23 +737,21 @@ function priceDetail(item, generated, minROI = MIN_ROI) {
   if (p) {
     const day = p.day_sales ? rub(p.day) : "—", night = p.night_sales ? rub(p.night) : "—";
     lines.push(`За штуку по МСК · день 08–22 ${day} (${p.day_sales}) · ночь 22–08 ${night} (${p.night_sales})`);
-    if (p.enough && p.buy && p.gross > 0) {
-      lines.push(`${p.buy === "day" ? "День → ночь" : "Ночь → день"} · при выкупе сейчас за ${rub(p.cost)} результат ${rub(p.gain)} за лот (${pct(p.roi)})`);
-    }
+    lines.push(timingLine(item));
     if (p.partial) lines.push("История за 7 дней неполная.");
   }
   const trade = item.trade;
-  if (trade && Number(trade.gain) > 0 && Number(trade.roi) >= minROI) {
-    const prefix = trade.qualifies ? "Расчётная перепродажа" : "Перепродажа";
+  if (safeOffer(item, Math.floor(Date.now()/1000))) {
     lines.push(
-      `${prefix}: купить ${rub(trade.cost)} → продать ${rub(trade.gross)}; прибыль <b>${rub(trade.gain)}</b> (${pct(trade.roi)})`,
+      `Выкуп ${rub(trade.cost)} при лимите ${rub(trade.buy_limit)} → выставить ${rub(trade.gross)} · чистыми <b>${rub(trade.gain)}</b> (${pct(trade.roi)})`,
+      `Конкурент ×${item.exit.rival_amount} за ${rub(item.exit.rival_total)} · при продаже за ${rub(trade.stress_gross)} останется ${rub(trade.stress_gain)}`,
     );
   } else if (trade && Number(trade.gain) > 0) {
-    lines.push(`Перепродажа: доходность ${pct(trade.roi)} ниже порога ${minROI}%`);
+    lines.push(trade.roi < minROI ? `Доходность ${pct(trade.roi)} ниже порога ${minROI}%` : "Предложение не прошло проверку цены, спроса или риска.");
   } else if (item.reason) {
     lines.push(`Перепродажа: ${escapeHtml(item.reason)}`);
   }
-  lines.push(`Данные на ${msk(item.lots_as_of || item.history_as_of || generated)} МСК · возможна задержка API. Это информация, не команда покупать.`);
+  lines.push(`Данные на ${msk(item.lots_as_of || item.history_as_of || generated)} МСК · возможна задержка API. Проверь цену в игре.`);
   return lines.join("\n").slice(0, 4096);
 }
 
@@ -710,7 +775,7 @@ function topMessage(latest) {
     .slice(0, 5);
   const now = Math.floor(Date.now() / 1000);
   const trades = items
-    .filter((x) => x.trade?.best && x.trade.qualifies && !x.partial_lots && x.quote_until > now + 60)
+    .filter((x) => safeOffer(x, now))
     .sort((a, b) => b.trade.stress_gain - a.trade.stress_gain || b.trade.gain - a.trade.gain || b.trade.recent_at_target - a.trade.recent_at_target)
     .slice(0, 3);
   const lines = [`<b>Топ движения за сутки</b> (${escapeHtml(latest.region || "")}, ${msk(generated)} МСК)`];
@@ -723,11 +788,19 @@ function topMessage(latest) {
     lines.push("", "<b>Выгодные лоты</b>");
     trades.forEach((item, i) => {
       lines.push(
-        `${i + 1}. ${displayName(item)} — прибыль ${rub(item.trade.gain)} (${pct(item.trade.roi)}) · купить ${rub(item.trade.cost)} → выставить ${rub(item.trade.gross)} · продаж от этой цены за 2 ч ${item.trade.recent_at_target}`,
+        `${i + 1}. ${displayName(item)} — прибыль ${rub(item.trade.gain)} (${pct(item.trade.roi)}) · выкуп ${rub(item.trade.cost)} (до ${rub(item.trade.buy_limit)}) → выставить ${rub(item.trade.gross)} · при снижении ${rub(item.trade.stress_gain)}`,
+        timingLine(item),
       );
     });
   }
-  lines.push("", "Оценки вероятностные, данные API могут запаздывать. Это информация, а не команда покупать; проверяй цену в игре.");
+  const waiting = items.filter(watchPrice)
+    .sort((a,b) => b.day_night.watch.buy / b.trade.cost - a.day_night.watch.buy / a.trade.cost)
+    .slice(0, 3);
+  if (waiting.length) {
+    lines.push("", "<b>Ждать цены · сейчас дороже</b>");
+    waiting.forEach((item, i) => lines.push(`${i+1}. ${displayName(item)} · сейчас ${rub(item.trade.cost)}`, timingLine(item)));
+  }
+  lines.push("", "День 08–22, ночь 22–08 МСК. Цены за лот. Данные API могут запаздывать. Проверь цену в игре.");
   return lines.join("\n").slice(0, 4096);
 }
 

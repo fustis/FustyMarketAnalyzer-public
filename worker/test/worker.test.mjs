@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import worker, { resetCaches } from "../src/index.js";
 
+const liveUntil = Math.floor(Date.now()/1000)+3600;
+const quote = { rival_total: 115000, rival_amount:10, rival_end:liveUntil, max_gross:114985, book_max:114990, sales_max:114985 };
 const latest = {
   version: 1,
   region: "RU",
@@ -23,7 +25,8 @@ const latest = {
       hours: 12, offers: 6, stock: 12, change_pct: -18, stale: false,
       trend: { direction: "up", change_pct: -25, target: 1400000, projected_pct: 6, trials: 2, hits: 1, why: "оценка" },
       quote_until: Math.floor(Date.now() / 1000) + 3600,
-      trade: { best: true, stress_gain: 3000, qualifies: true, gain: 9235, roi: 12, cost: 100000, gross: 114985, qty: 10, resell: 11498.5, sold_at_target: 5, recent_at_target: 5 },
+      exit:quote,
+      trade: { best: true, recent_moments: 3, confirmed_until: liveUntil, end:liveUntil, fee:5750, buy_limit:100100, stress_gross:110000, stress_gain: 3000, qualifies: true, gain: 9235, roi: 12, cost: 100000, gross: 114985, qty: 10, resell: 11498.5, sold_at_target: 5, recent_at_target: 5 },
     },
     {
       key: "magma|Кач. 3 · +0#1", id: "magma", name: "Магма <тест>", pack: 1,
@@ -599,7 +602,7 @@ test("laptop to cloud transition does not rewind or keep expired prices", async 
   const daily = { day: 45, day_sales: 23, night: 54, night_sales: 10, buy: "day" };
   const scenario = { cost: 450, gain: 60, gross: 537 };
   const laptop = { ...latest, generated_at: now-210, items: [
-    { ...latest.items[0], day_night: daily, scenario, quote_until: now+400 },
+    { ...latest.items[0], day_night: daily, scenario, exit:{...quote, rival_total:17500,rival_amount:50}, trade:{...latest.items[0].trade,fee:0}, quote_until: now+400 },
     { ...latest.items[1], quote_until: now-10 },
     { ...latest.items[2], lots_as_of: now-1300 },
   ] };
@@ -623,12 +626,13 @@ test("laptop to cloud transition does not rewind or keep expired prices", async 
 test("price lookup selects the pack, reports day and night, and only replies to the owner in the configured chat", async () => {
   const state = setup();
   state.latest = structuredClone(latest);
-  state.latest.items[1].day_night = { day: 120, night: 94, day_sales: 12, night_sales: 34, enough: true, cost: 1000, gross: 1200, gain: 140, roi: 14, buy: "night" };
+  state.latest.items[1].day_night = { day: 12000, night: 9400, day_sales: 12, night_sales: 34, enough: true, cost: 100000, gross: 114985, gain: 9235, roi: 9.24, buy: "night", timing_ok:true, plan_buy:93000,buy_limit:100100, net_wins:3,forward_pairs:4 };
   await worker.fetch(tgUpdate("/price Магма ×10", 123, 777), env);
   await worker.fetch(tgUpdate("/price Магма ×10", 777, 123), env);
   assert.equal(state.sent.length,0);
   await worker.fetch(tgUpdate("/price Магма ×10"), env);
   assert.match(state.sent[0].text,/Ночь → день/);
+  assert.match(state.sent[0].text,/брать ночью до .*выставить днём до/);
   assert.match(state.sent[0].text,/Предварительный прогноз/);
   await worker.fetch(tgUpdate("/help"),env);
   assert.doesNotMatch(state.sent[1].text,/<название/);
@@ -647,11 +651,15 @@ test("top only ranks liquid lots with confirmed demand and time left", async () 
     { ...item, name:"Уходит", quote_until:Math.floor(Date.now()/1000)+15 },
     { ...item, name:"Частичный", partial_lots:true },
     { ...item, name:"Вне бюджета", trade:{ ...item.trade,qualifies:false } },
+    { ...item, name:"Старый",exit:null },
+    { ...item, name:"Слабый", trade:{...item.trade,recent_moments:1} },
+    { ...item, name:"Протух", trade:{...item.trade,confirmed_until:1} },
+    { ...item, name:"Дешевле", exit:{...quote,rival_total:10000} },
   ]};
   await worker.fetch(tgUpdate("/top"),env);
   const section=state.sent[0].text.split("Выгодные лоты")[1];
-  assert.match(section,/Надёжный[\s\S]+Тонкий/);
-  assert.doesNotMatch(section,/Уходит|Частичный|Вне бюджета/);
+  assert.match(section,/Надёжный/);
+  assert.doesNotMatch(section,/Уходит|Частичный|Вне бюджета|Старый|Протух|Дешевле|Тонкий|Слабый/);
 });
 
 test("favorites retry a concurrent edit and never silently truncate a full list", async () => {
@@ -677,4 +685,23 @@ test("favorites retry a concurrent edit and never silently truncate a full list"
   assert.equal((await edit("m22k",true)).status,409);
   assert.equal(state.puts.length,1);
   assert.equal(state.watchlist.length,200);
+});
+
+test("watch prices stay separate from live deals and never exceed the standing ask", async () => {
+  const state = setup();
+  const item = latest.items[1];
+  const waiting = {
+    ...item, name: "План", exit: { ...quote, own_max: 99990 },
+    trade: { ...item.trade, best:false, qualifies:false },
+    day_night: {
+      day: 11990, night: 8650, enough:true, buy:"night", timing_ok:true, gross:114985, buy_limit:97000,
+      plan_buy:86000, net_wins:4, forward_pairs:6, watch:{ buy:84000,sell:99500,gain:10525,stress_gain:9500,matches:3 }
+    }
+  };
+  state.latest = { ...latest,items:[waiting,{ ...waiting,name:"Неверный",exit:{...quote,own_max:90500} }] };
+  await worker.fetch(tgUpdate("/top"),env);
+  assert.doesNotMatch(state.sent[0].text,/Выгодные лоты/);
+  const plans = state.sent[0].text.split("Ждать цены")[1];
+  assert.match(plans,/План[\s\S]+ночью до 84\s*000[\s\S]+днём до 99\s*500/);
+  assert.doesNotMatch(plans,/Неверный/);
 });

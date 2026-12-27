@@ -133,6 +133,8 @@ type Event struct {
 	Amount, At, Total            int64
 }
 type Trade struct {
+	ConfirmedUntil int64
+	RecentMoments  int
 	// StressGain is the net result at the lower quartile of same-pack sales,
 	// capped by the actual exit ask. It is not a guaranteed sale price.
 	StressGain, StressGross                   int64
@@ -146,6 +148,7 @@ type Trade struct {
 	Start, End                                int64
 }
 type Trend struct {
+	LatestShift, WeightedShift                   float64
 	MedianError, Rebound                         float64
 	Reference, Latest, ModelError, BaselineError float64
 	Direction, Why                               string
@@ -155,6 +158,7 @@ type Trend struct {
 	Trials, Hits                                 int
 }
 type Row struct {
+	Exit                                                                             *ExitLimits `json:",omitempty"`
 	QuoteUntil                                                                       int64
 	Scenario                                                                         *ResaleScenario `json:",omitempty"`
 	DayNight                                                                         DayNight

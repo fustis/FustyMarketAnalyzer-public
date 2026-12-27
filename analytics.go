@@ -65,8 +65,8 @@ func liquidity(prices []Sale, cfg Config, now int64) (ok, burst bool, hours int)
 	return hours >= cfg.Hours || burst, burst, hours
 }
 
-// A stack is a distinct offer. A low unit price for a bulk lot
-// cannot be compared to the market for singles.
+// Historical demand is always measured for one exact stack and variant.
+// The competing price ceiling considers all comparable active sizes.
 func bucket(v string, amount int64) string {
 	return v + "#" + strconv.FormatInt(amount, 10)
 }
@@ -102,7 +102,14 @@ func makeSeries(p []Sale, from, to, interval int64) []Point {
 	}
 	return out
 }
+
+// Desktop settings use basis points. Split the whole amount into blocks
+// before multiplication to preserve exact rounding even for large totals.
 func feeOn(total int64, percent float64, extra int64) int64 {
+	points := int64(math.Round(percent * 100))
+	if total >= 0 && math.Abs(percent*100-float64(points)) < 1e-8 {
+		return total/10000*points + (total%10000*points+9999)/10000 + extra
+	}
 	return int64(math.Ceil(float64(total)*percent/100-1e-8)) + extra
 }
 
@@ -113,7 +120,12 @@ func buyLimit(net int64, cfg Config) int64 {
 		return 0
 	}
 	profitBound := net - max(int64(1), cfg.MinProfit)
-	roiBound := int64(math.Floor(float64(net)/(1+cfg.MinROI/100) + 1e-8))
+	points := int64(math.Round(cfg.MinROI * 100))
+	factor := 10000 + points
+	roiBound := net/factor*10000 + (net%factor)*10000/factor
+	if math.Abs(cfg.MinROI*100-float64(points)) >= 1e-8 {
+		roiBound = int64(math.Floor(float64(net)/(1+cfg.MinROI/100) + 1e-8))
+	}
 	limit := max(int64(0), min(profitBound, roiBound))
 	if cfg.Budget > 0 {
 		limit = min(limit, cfg.Budget)
@@ -142,6 +154,7 @@ func (t *Trade) checkDemand(prices []Sale, now int64) {
 	if t == nil {
 		return
 	}
+	var last int64
 	for _, p := range partition(prices, now-day, now) {
 		if p.Time > now-2*hour {
 			t.RecentSales++
@@ -150,8 +163,18 @@ func (t *Trade) checkDemand(prices []Sale, now int64) {
 			continue
 		}
 		t.SoldAtTarget++
+		if t.SoldAtTarget == 3 && (t.ConfirmedUntil == 0 || p.Time+day < t.ConfirmedUntil) {
+			t.ConfirmedUntil = p.Time + day
+		}
 		if p.Time > now-2*hour {
 			t.RecentAtTarget++
+			if p.Time != last {
+				t.RecentMoments++
+				last = p.Time
+				if t.RecentMoments == 2 && (t.ConfirmedUntil == 0 || p.Time+2*hour < t.ConfirmedUntil) {
+					t.ConfirmedUntil = p.Time + 2*hour
+				}
+			}
 		}
 	}
 }
@@ -159,14 +182,18 @@ func flip(lots []Lot, ref float64, vol int64, cfg Config) (*Trade, string) {
 	if len(lots) < 2 || !safePrice(ref) {
 		return nil, "Недостаточно цен для сравнения"
 	}
-	// After buying the entire cheapest lot, the next existing ask is its competitor.
+	return flipWithLimit(lots, min(undercut(lots[1], lots[0].Amount, cfg.Step), packFloor(ref, lots[0].Amount)), vol, cfg)
+}
+func flipWithLimit(lots []Lot, gross, vol int64, cfg Config) (*Trade, string) {
+	if len(lots) < 2 {
+		return nil, "Недостаточно цен для сравнения"
+	}
 	first, second := lots[0], lots[1]
 	qty := first.Amount
 	if first.Price <= 0 || second.Price <= 0 || qty <= 0 || qty != second.Amount || first.Variant != second.Variant {
 		return nil, "Лоты несопоставимы"
 	}
-	gross := min(second.Price-qty*cfg.Step, int64(math.Floor(ref*float64(qty)+1e-8)))
-	if gross < 1 {
+	if gross < 1 || gross > maxSafePrice || first.Price > maxSafePrice {
 		return nil, "Нет положительной цены выхода"
 	}
 	target := float64(gross) / float64(qty)
@@ -194,6 +221,8 @@ func flip(lots []Lot, ref float64, vol int64, cfg Config) (*Trade, string) {
 // Compare the most recent window with the four preceding windows pooled.
 // Only sales at or before "at" are available to each comparison.
 type sample struct {
+	latestShift, weightedShift          float64
+	short                               bool
 	latest, reference, move, projection float64
 	tailAdjustment                      float64
 	recent, earlier                     int
@@ -206,6 +235,39 @@ func dispersion(s []Sale, center float64) float64 {
 	}
 	return median(d) / center
 }
+
+// The newest few trades and the time-weighted median react at different
+// speeds. Bound each shift independently so a single thin price level
+// cannot make the projection jump. Shorter windows use the same rule.
+func recentShifts(prices []Sale, at, w int64, center float64) (float64, float64, bool) {
+	if len(prices) < 8 || !safePrice(center) || w <= 0 {
+		return 0, 0, false
+	}
+	type tick struct{ price, weight float64 }
+	ticks := make([]tick, len(prices))
+	var sum float64
+	for i, s := range prices {
+		ticks[i] = tick{s.Unit(), math.Exp2(-8 * float64(at-s.Time) / float64(w))}
+		sum += ticks[i].weight
+	}
+	sort.Slice(ticks, func(i, j int) bool { return ticks[i].price < ticks[j].price })
+	if ticks[0].price == ticks[len(ticks)-1].price {
+		return 0, 0, false
+	}
+	newest := statistics(prices[:5]).Median
+	weighted := center
+	half := sum / 2
+	for _, v := range ticks {
+		half -= v.weight
+		if half <= 0 {
+			weighted = v.price
+			break
+		}
+	}
+	move := func(p float64) float64 { return min(20.0, max(-20.0, 100*(p/center-1))) }
+	return move(newest), move(weighted), true
+}
+
 func compare(p []Sale, at, w int64) (sample, bool) {
 	var v sample
 	recent := partition(p, at-w, at)
@@ -223,6 +285,7 @@ func compare(p []Sale, at, w int64) (sample, bool) {
 	v.move = 100 * (v.latest/v.reference - 1)
 	// A partial return to the historical median is a scenario, not a probability.
 	if math.Abs(v.move) >= 2.5 && math.Abs(v.move) <= 40 {
+		v.latestShift, v.weightedShift, v.short = recentShifts(recent, at, w, v.latest)
 		v.projection = math.Max(-20, math.Min(20, 100*(v.reference/v.latest-1)/3))
 		// In a busy market a six-hour median can lag far behind the last
 		// trades. Use half the most recent quarter's deviation, with the
@@ -253,6 +316,20 @@ func reboundFraction(samples []float64) float64 {
 func reboundPrice(v sample, fraction float64) float64 {
 	gap := 100 * (v.reference/v.latest - 1)
 	change := gap*fraction + v.tailAdjustment
+	// Give equal weight to the bounded historical estimate, the newest
+	// five trades, and the time-weighted centre. If both fast estimates
+	// still move away from the reference, withhold the reversal.
+	if v.short {
+		base := max(min(0.0, gap), min(max(0.0, gap), change))
+		base = max(-20.0, min(20.0, base))
+		change = (base + v.latestShift + v.weightedShift) / 3
+		if v.latestShift*gap < 0 && v.weightedShift*gap < 0 {
+			return 0
+		}
+		if math.Abs(change) < 1 {
+			return 0
+		}
+	}
 	// A continuation may cancel a reversal. Never flip its direction,
 	// extrapolate beyond the historical price or move over 20 percent.
 	if gap > 0 {
@@ -328,10 +405,11 @@ func forecast(p []Sale, from, now int64) Trend {
 			return t
 		}
 		t.Rebound = 100 * reboundFraction(corrections)
+		t.LatestShift, t.WeightedShift = v.latestShift, v.weightedShift
 		t.Projected = reboundPrice(v, t.Rebound/100)
 		if t.Projected == 0 {
 			t.Direction = "none"
-			t.Why = "Последние продажи не подтверждают разворот цены."
+			t.Why = "Последние сделки не подтверждают разворот или ожидаемое изменение меньше 1%."
 			return t
 		}
 		t.Target = v.latest * (1 + t.Projected/100)
@@ -340,6 +418,9 @@ func forecast(p []Sale, from, now int64) Trend {
 			t.Direction = "down"
 		}
 		t.Why = fmt.Sprintf("Последняя медиана отличается от обычной на %+.1f%%. Базовая доля возврата к обычной цене %.0f%%.", v.move, t.Rebound)
+		if v.short {
+			t.Why += fmt.Sprintf(" Учтены 5 последних сделок (%+.1f%%) и медиана с большим весом свежих продаж (%+.1f%%).", v.latestShift, v.weightedShift)
+		}
 		if math.Abs(v.tailAdjustment) >= .05 {
 			t.Why += " Учтены сделки последней четверти периода."
 		}
@@ -355,6 +436,7 @@ func rowsFor(s Snapshot, item Item, cfg Config, now int64) []Row {
 	if s.LotChecked == 0 || len(s.Lots) == 0 {
 		return out
 	}
+	book := competition(s, item.Cat, now)
 	by := map[string][]Lot{}
 	for _, l := range s.Lots {
 		if l.Variant != "?" && l.End > now && l.Price > 0 && l.Amount > 0 {
@@ -393,13 +475,14 @@ func rowsFor(s Snapshot, item Item, cfg Config, now int64) []Row {
 		if !r.Stale {
 			r.DayNight = dayNightStats(p, lots[0], cfg, now, s.HistoryFrom)
 			r.Trend = forecast(p, s.HistoryFrom, now)
-			ceiling := stats.Median
-			if r.Trend.Direction == "down" {
-				ceiling = math.Min(ceiling, r.Trend.Target)
+			r.Exit = exitLimits(lots[0], book[competitionGroup(item.Cat, r.Variant)], prices, stats.Median, r.Trend, cfg, now)
+			if r.Exit.RivalEnd > 0 {
+				r.QuoteUntil = min(r.QuoteUntil, r.Exit.RivalEnd)
 			}
-			r.Trade, r.Reason = flip(lots, ceiling, r.Volume, cfg)
+			r.Trade, r.Reason = flipWithLimit(lots, r.Exit.MaxGross, r.Volume, cfg)
 			r.Trade.checkDemand(prices, now)
 			assessResale(&r, lots[0], prices, cfg, now)
+			r.DayNight.applyLimits(&r, p, cfg, now)
 		} else {
 			r.Reason = "Снимок устарел, нужна свежая проверка"
 			r.Trend = Trend{Direction: "none", Why: r.Reason}

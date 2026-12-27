@@ -98,9 +98,10 @@ func buildItemReport(item Item, s Snapshot, _ Config, now int64) ([]ItemOffer, *
 		}
 		return groups[key]
 	}
-	// Gift medians are per unit across all packs. Competing asks and
-	// navigation to the auction still use the actual variant and pack.
-	competitors := map[string]competingAsks{}
+	// The gift overview is pooled. Evidence for a positive signal still
+	// comes exclusively from the requested pack and variant.
+	competitors := competition(s, item.Cat, now)
+	evidence := supports(s, now)
 	valid := func(l Lot) bool { return l.End > now && l.Price > 0 && l.Amount > 0 && l.Variant != "?" }
 	for _, l := range s.Lots {
 		if !valid(l) {
@@ -111,10 +112,7 @@ func buildItemReport(item Item, s Snapshot, _ Config, now int64) ([]ItemOffer, *
 		if g.target.Ask == 0 || l.Unit() < g.target.Ask {
 			g.target.Ask = l.Unit()
 		}
-		k := bucket(l.Variant, l.Amount)
-		asks := competitors[k]
-		asks.add(l.Unit())
-		competitors[k] = asks
+
 	}
 	for _, sale := range s.Sales {
 		if sale.Time <= now-7*day || sale.Time > now {
@@ -149,7 +147,7 @@ func buildItemReport(item Item, s Snapshot, _ Config, now int64) ([]ItemOffer, *
 		}
 		key := bucket(lot.Variant, lot.Amount)
 		target := g.target
-		target.Rival = competitors[key].other(unit)
+		target.limit(competitors[lot.Variant], evidence[key], lot)
 		out = append(out, ItemOffer{
 			Key: seq.key(item.ID, lot), RowKey: keyFor(item.ID, key), ID: item.ID, Name: item.Name, Cat: item.Cat,
 			Variant: lot.Variant, Quality: quality, QualityRank: rank, Amount: lot.Amount, Price: lot.Price,

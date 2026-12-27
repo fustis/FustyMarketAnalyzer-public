@@ -20,7 +20,21 @@ type PeriodSales struct {
 	Last   int64
 }
 
+// A watch price is for a future cheaper listing. All currently visible
+// lots, including today's cheapest one, still compete with that purchase.
+type WatchPrice struct {
+	Buy        int64 `json:"buy"`
+	Sell       int64 `json:"sell"`
+	Gain       int64 `json:"gain"`
+	StressGain int64 `json:"stress_gain"`
+	Matches    int   `json:"matches"`
+}
+
 type DayNight struct {
+	Watch                                                      *WatchPrice `json:",omitempty"`
+	PlanBuy, PlanGain                                          int64
+	ForwardPairs, NetWins                                      int
+	TimingOK, Capped                                           bool
 	Day, Night                                                 PeriodSales
 	Partial, Enough                                            bool
 	BuyPeriod                                                  string
@@ -99,7 +113,24 @@ func dayNightStats(p []Sale, ask Lot, cfg Config, now, historyFrom int64) DayNig
 	out.Spread = 100 * (high/low - 1)
 	// Report how often the same ordering was seen within a single cycle.
 	// A long upward trend alone does not demonstrate a day/night effect.
-	for _, part := range cycles {
+	for date, part := range cycles {
+		// In the night-to-day direction only the following morning can
+		// realise the spread. Keep the descriptive same-day count separate.
+		buy, sell := part.light, part.dark
+		if out.BuyPeriod == "night" {
+			buy, sell = part.dark, nil
+			if next := cycles[date+1]; next != nil {
+				sell = next.light
+			}
+		}
+		if len(buy) >= 3 && len(sell) >= 3 {
+			out.ForwardPairs++
+			gross := packFloor(median(sell)-float64(cfg.Step), ask.Amount)
+			cost := int64(math.Ceil(median(buy)*float64(ask.Amount) - 1e-8))
+			if gross > 0 && gross-feeOn(gross, cfg.Fee, cfg.Extra) > cost {
+				out.NetWins++
+			}
+		}
 		if min(len(part.light), len(part.dark)) < 3 {
 			continue
 		}
@@ -112,8 +143,7 @@ func dayNightStats(p []Sale, ask Lot, cfg Config, now, historyFrom int64) DayNig
 	if !out.Enough || ask.Amount <= 0 || ask.Price <= 0 {
 		return out
 	}
-	// A deferred sale is a distinct scenario from the immediate flip. Future
-	// competing asks are unknown. Subtract the configured step per unit.
+	// Historical spread. Live rows apply the current book and risk caps below.
 	qty := float64(ask.Amount)
 	gross := math.Floor((high-float64(cfg.Step))*qty + 1e-8)
 	typical := math.Ceil(low*qty - 1e-8)
@@ -122,12 +152,103 @@ func dayNightStats(p []Sale, ask Lot, cfg Config, now, historyFrom int64) DayNig
 	}
 	out.TypicalCost = int64(typical)
 	out.Gross = int64(gross)
-	out.Fee = feeOn(out.Gross, cfg.Fee, cfg.Extra)
-	net := out.Gross - out.Fee
-	out.TypicalGain = net - out.TypicalCost
-	out.Gain = net - ask.Price
-	out.ROI = 100 * float64(out.Gain) / float64(ask.Price)
-	out.BuyLimit = buyLimit(net, cfg)
-	out.MeetsGoal = ask.Price <= out.BuyLimit
+	out.reprice(cfg)
 	return out
+}
+
+func (d *DayNight) reprice(cfg Config) {
+	d.Fee = feeOn(d.Gross, cfg.Fee, cfg.Extra)
+	net := d.Gross - d.Fee
+	d.TypicalGain = net - d.TypicalCost
+	d.Gain = net - d.Cost
+	d.ROI = 100 * float64(d.Gain) / float64(d.Cost)
+	d.BuyLimit = buyLimit(net, cfg)
+	d.MeetsGoal = d.Cost > 0 && d.Cost <= d.BuyLimit
+}
+
+// Show the timing separately from the price of today's first lot. There
+// must be a repeated after-fee edge in chronological buy/sell pairs.
+func (d *DayNight) applyLimits(r *Row, prices []Sale, cfg Config, now int64) {
+	if !d.Enough || d.Gross <= 0 || d.Cost <= 0 {
+		return
+	}
+	if r.Exit == nil || r.Exit.MaxGross <= 0 {
+		d.Capped = true
+		d.MeetsGoal = false
+		d.Gross, d.Fee, d.Gain, d.TypicalGain, d.ROI, d.BuyLimit = 0, 0, 0, 0, 0, 0
+		return
+	}
+	d.Capped = d.Gross > r.Exit.MaxGross
+	d.Gross = min(d.Gross, r.Exit.MaxGross)
+	d.reprice(cfg)
+	d.MeetsGoal = false
+	if r.Trade == nil || r.PartialLots || r.Stale || r.QuoteUntil <= now+60 {
+		return
+	}
+	d.BuyLimit = riskBuyLimit(d.Gross-d.Fee, min(d.Gross, r.Trade.StressGross), cfg)
+	d.TimingOK = d.NetWins >= 2 && 2*d.NetWins > d.ForwardPairs && d.TypicalGain > 0 && d.BuyLimit > 0 &&
+		r.Trade.SoldAtTarget >= 3 && r.Trade.RecentMoments >= 2 && r.Trade.ConfirmedUntil > now
+	if !d.TimingOK {
+		return
+	}
+	d.PlanBuy = min(d.BuyLimit, packFloor(min(d.Day.Median, d.Night.Median), r.Pack))
+	d.PlanGain = d.Gross - d.Fee - d.PlanBuy
+	d.MeetsGoal = d.Cost <= d.PlanBuy
+	if !r.Trade.Best {
+		d.Watch = d.watchPrice(r, prices, cfg, now)
+	}
+}
+
+// Count pairs with an actual transaction at each limit in chronological
+// order. This measures historical feasibility, not the chance of a fill.
+func (d DayNight) watchPrice(r *Row, prices []Sale, cfg Config, now int64) *WatchPrice {
+	sell := min(d.Gross, r.Exit.OwnMax)
+	if sell < 1 {
+		return nil
+	}
+	net := sell - feeOn(sell, cfg.Fee, cfg.Extra)
+	stress := min(sell, r.Trade.StressGross)
+	// For a price that has not appeared yet, require the user's full
+	// target even at the lower quartile, rather than a one-ruble buffer.
+	buy := min(d.PlanBuy, buyLimit(stress-feeOn(stress, cfg.Fee, cfg.Extra), cfg))
+	if buy < 1 || buy >= d.Cost || net <= d.TypicalCost {
+		return nil
+	}
+	w := &WatchPrice{Buy: buy, Sell: sell, Gain: net - buy, StressGain: stress - feeOn(stress, cfg.Fee, cfg.Extra) - buy}
+	type slot struct {
+		entries, exits int
+		low, high      bool
+	}
+	cycles := map[int64]*slot{}
+	for _, x := range partition(prices, now-comparisonSpan, now) {
+		if x.Variant != r.Variant || x.Amount != r.Pack || x.Price <= 0 {
+			continue
+		}
+		date := marketDate(x.Time)
+		daySale := daytime(marketHour(x.Time))
+		if d.BuyPeriod == "night" && daySale {
+			date--
+		}
+		c := cycles[date]
+		if c == nil {
+			c = &slot{}
+			cycles[date] = c
+		}
+		if daySale == (d.BuyPeriod == "day") {
+			c.entries++
+			c.low = c.low || x.Price <= buy
+		} else {
+			c.exits++
+			c.high = c.high || x.Price >= sell
+		}
+	}
+	for _, c := range cycles {
+		if c.entries >= 3 && c.exits >= 3 && c.low && c.high {
+			w.Matches++
+		}
+	}
+	if w.Matches < 2 {
+		return nil
+	}
+	return w
 }

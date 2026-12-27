@@ -8,30 +8,34 @@ import (
 )
 
 type LadderLevel struct {
-	Quality     string  `json:"quality"`
-	QualityRank int     `json:"quality_rank"`
-	Upgrade     int     `json:"upgrade"`
-	Sales24     int     `json:"sales_24"`
-	Median24    float64 `json:"median_24"`
-	Mean24      float64 `json:"mean_24"`
-	Sales7      int     `json:"sales_7"`
-	Median7     float64 `json:"median_7"`
-	Mean7       float64 `json:"mean_7"`
-	LastSale    int64   `json:"last_sale"`
-	Ask         float64 `json:"ask"`
-	Offers      int     `json:"offers"`
-	Stock       int64   `json:"stock"`
+	BaseLot     *Lot         `json:"base_lot,omitempty"`
+	TargetQuote *OfferTarget `json:"target_quote,omitempty"`
+	Quality     string       `json:"quality"`
+	QualityRank int          `json:"quality_rank"`
+	Upgrade     int          `json:"upgrade"`
+	Sales24     int          `json:"sales_24"`
+	Median24    float64      `json:"median_24"`
+	Mean24      float64      `json:"mean_24"`
+	Sales7      int          `json:"sales_7"`
+	Median7     float64      `json:"median_7"`
+	Mean7       float64      `json:"mean_7"`
+	LastSale    int64        `json:"last_sale"`
+	Ask         float64      `json:"ask"`
+	Offers      int          `json:"offers"`
+	Stock       int64        `json:"stock"`
 	asks        competingAsks
 	prices24    []float64
 	prices7     []float64
 }
 
 type ArtifactLadder struct {
-	ID     string        `json:"id"`
-	Name   string        `json:"name"`
-	Region string        `json:"region"`
-	Now    int64         `json:"now"`
-	Levels []LadderLevel `json:"levels"`
+	Checked    int64         `json:"checked"`
+	Unverified bool          `json:"unverified"`
+	ID         string        `json:"id"`
+	Name       string        `json:"name"`
+	Region     string        `json:"region"`
+	Now        int64         `json:"now"`
+	Levels     []LadderLevel `json:"levels"`
 }
 
 type ladderGroup struct {
@@ -143,21 +147,66 @@ func buildArtifactLadder(item Item, s Snapshot, now int64) ArtifactLadder {
 	return ArtifactLadder{ID: item.ID, Name: item.Name, Now: now, Levels: out}
 }
 
+// Prepare the interactive upgrade calculator only for a single artifact
+// that can actually be bought at +0. The historical ladder itself remains
+// descriptive across all rolls. An upgrade estimate requires evidence for
+// the matching roll at the target, plus a competing ask at that level.
+func (a *ArtifactLadder) addQuotes(s Snapshot) {
+	a.Checked, a.Unverified = offerFreshness(s, a.Now)
+	a.Unverified = a.Unverified || s.LotsPartial
+	if a.Unverified {
+		return
+	}
+	entry := map[int]Lot{}
+	for _, l := range s.Lots {
+		rank, name := artifactQuality(l.Variant)
+		up, ok := artifactUpgrade(l.Variant)
+		if !ok || up != 0 || name == "" || l.Amount != 1 || l.Price < 1 || l.End <= a.Now {
+			continue
+		}
+		if current := entry[rank]; current.Price == 0 || cheaper(l, current) {
+			entry[rank] = l
+		}
+	}
+	asks := competition(s, "artefact", a.Now)
+	proofs := supports(s, a.Now)
+	for i := range a.Levels {
+		level := &a.Levels[i]
+		base, ok := entry[level.QualityRank]
+		if !ok || level.Upgrade == 0 || level.Median24 <= 0 {
+			continue
+		}
+		target := artifactVariantAtUpgrade(base.Variant, level.Upgrade)
+		evidence := proofs[bucket(target, 1)]
+		q := &OfferTarget{Median: level.Median24, Sales24: level.Sales24, Basis: "24ч"}
+		q.limit(asks[competitionGroup("artefact", target)], evidence, Lot{})
+		if evidence == nil || q.RivalAmount <= 0 {
+			continue
+		}
+		level.BaseLot = &base
+		level.TargetQuote = q
+	}
+}
+
 // OfferTarget is the pooled market price of a quality/upgrade level used to
 // value one concrete active lot.
 type OfferTarget struct {
-	Rival       float64 `json:"rival,omitempty"`
-	PriceSales  int     `json:"price_sales,omitempty"`
-	Median      float64 `json:"median"`
-	Pooled      float64 `json:"pooled,omitempty"`
-	Basis       string  `json:"basis"`
-	Source      string  `json:"source,omitempty"`
-	SourceSales int     `json:"source_sales,omitempty"`
-	Capped      bool    `json:"capped,omitempty"`
-	Sales24     int     `json:"sales_24"`
-	Sales7      int     `json:"sales_7"`
-	Offers      int     `json:"offers"`
-	Ask         float64 `json:"ask"`
+	Support     *SaleSupport `json:"support,omitempty"`
+	RivalTotal  int64        `json:"rival_total,omitempty"`
+	RivalAmount int64        `json:"rival_amount,omitempty"`
+	RivalEnd    int64        `json:"rival_end,omitempty"`
+	Rival       float64      `json:"rival,omitempty"`
+	PriceSales  int          `json:"price_sales,omitempty"`
+	Median      float64      `json:"median"`
+	Pooled      float64      `json:"pooled,omitempty"`
+	Basis       string       `json:"basis"`
+	Source      string       `json:"source,omitempty"`
+	SourceSales int          `json:"source_sales,omitempty"`
+	Capped      bool         `json:"capped,omitempty"`
+	Sales24     int          `json:"sales_24"`
+	Sales7      int          `json:"sales_7"`
+	Offers      int          `json:"offers"`
+	Ask         float64      `json:"ask"`
 }
 
 type ArtifactRef struct {
@@ -283,6 +332,8 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 	}
 	checked, stale := offerFreshness(s, now)
 	ladder := buildArtifactLadder(item, s, now)
+	asks := competition(s, item.Cat, now)
+	evidence := supports(s, now)
 	by := make(map[[2]int]LadderLevel, len(ladder.Levels))
 	for _, l := range ladder.Levels {
 		by[[2]int{l.QualityRank, l.Upgrade}] = l
@@ -324,17 +375,22 @@ func buildArtifactOffersForItem(item Item, s Snapshot, now int64) []ArtifactOffe
 		unit := lot.Unit()
 		if l, ok := by[[2]int{rank, upgrade}]; ok {
 			native = buildOfferTarget(l, rolls[lot.Variant], unit, true)
+			native.limit(asks[competitionGroup(item.Cat, lot.Variant)], evidence[bucket(lot.Variant, lot.Amount)], lot)
 			above24 = atOrAbove(l.prices24, unit)
 			above7 = atOrAbove(l.prices7, unit)
 		}
 		if upgrade < 10 {
 			if l, ok := by[[2]int{rank, 10}]; ok {
-				up10 = buildOfferTarget(l, rolls[artifactVariantAtUpgrade(lot.Variant, 10)], unit, false)
+				variant := artifactVariantAtUpgrade(lot.Variant, 10)
+				up10 = buildOfferTarget(l, rolls[variant], unit, false)
+				up10.limit(asks[competitionGroup(item.Cat, variant)], evidence[bucket(variant, lot.Amount)], Lot{})
 			}
 		}
 		if upgrade < 15 {
 			if l, ok := by[[2]int{rank, 15}]; ok {
-				up15 = buildOfferTarget(l, rolls[artifactVariantAtUpgrade(lot.Variant, 15)], unit, false)
+				variant := artifactVariantAtUpgrade(lot.Variant, 15)
+				up15 = buildOfferTarget(l, rolls[variant], unit, false)
+				up15.limit(asks[competitionGroup(item.Cat, variant)], evidence[bucket(variant, lot.Amount)], Lot{})
 			}
 		}
 		out = append(out, ArtifactOffer{

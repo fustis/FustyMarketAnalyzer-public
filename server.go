@@ -150,6 +150,10 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 		}
 		ladder := buildArtifactLadder(item, snap, timestamp())
 		ladder.Region = region
+		ladder.addQuotes(snap)
+		a.mu.RLock()
+		ladder.Unverified = ladder.Unverified || a.feedStale(timestamp()) || outdated(snap, item)
+		a.mu.RUnlock()
 		sendR(w, r, 200, ladder)
 	})
 	mux.HandleFunc("GET /api/artifact-offers", func(w http.ResponseWriter, r *http.Request) {
