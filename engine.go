@@ -16,6 +16,7 @@ import (
 type meta struct {
 	due, checked, attempt                      int64
 	busy, verified, skip, fail, priority, warm bool
+	restore                                    int
 	rows                                       []Row
 }
 type App struct {
@@ -35,6 +36,7 @@ type App struct {
 	cloudRefresh           chan struct{}
 	warning, focus         string
 	lastError, lastSuccess int64
+	resumedAt              int64
 	newestSale, newestLot  int64
 	changes                uint64
 	completed              int // successful writes in this process, excluding the seed cache
@@ -302,7 +304,8 @@ func (a *App) take() (task, bool) {
 			retry = it
 		}
 		if m.warm {
-			if warm == nil || slices.Contains(a.cfg.Favorites, it.ID) && !slices.Contains(a.cfg.Favorites, warm.ID) {
+			if warm == nil || m.restore > a.status[warm.ID].restore ||
+				m.restore == a.status[warm.ID].restore && slices.Contains(a.cfg.Favorites, it.ID) && !slices.Contains(a.cfg.Favorites, warm.ID) {
 				warm = it
 			}
 			continue
@@ -340,7 +343,7 @@ func (a *App) take() (task, bool) {
 		switch {
 		case useRetry:
 			selected = retry
-		case warm != nil && (fresh == nil || a.round%2 == 0):
+		case warm != nil && (fresh == nil && (hot == nil || a.round%4 != 3) || a.round%2 == 0):
 			selected = warm
 		case fresh != nil && (a.round%4 != 3 || warm == nil && hot == nil):
 			selected = fresh
@@ -530,10 +533,21 @@ func (a *App) work(t task) {
 				// A server-wide quota pause says nothing about this item.
 				// Keep its last confirmed rows visible and retry soon.
 				transient = true
-				s.Retry = max(0, s.Retry-1)
+				s = old
+				s.ID = t.item.ID
 				s.Next = now + 20
 			default:
-				s.Failure = err.Error()
+				// A transport outage must not replace a still valid, paired
+				// history and book with a failure or a half-updated snapshot.
+				// Retain the original TTL; this is not a successful check.
+				temporary := marketErr.Code == 0 || marketErr.Code == 408 || marketErr.Code >= 500 && marketErr.Code <= 599
+				if temporary && old.Failure == "" && old.LotChecked > 0 && min(old.LotsAsOf, old.HistoryAsOf) > now-staleFeedAfter {
+					transient = true
+					s = old
+					s.Next = now + 45
+				} else {
+					s.Failure = err.Error()
+				}
 			}
 		} else {
 			s.Failure = err.Error()
@@ -649,6 +663,8 @@ type State struct {
 	Config                                                                Config
 	Rate                                                                  RateInfo
 	Now, LastSuccess                                                      int64
+	ResumedAt                                                             int64
+	Restoring                                                             int
 	NewestSale, NewestLot                                                 int64
 	Version                                                               uint64
 	Ready, Paused                                                         bool
@@ -715,6 +731,7 @@ func (a *App) state() State {
 	defer a.mu.RUnlock()
 	st := State{Config: a.cfg, Rate: a.src.rate.state(), Now: timestamp(), Version: a.changes, Ready: a.enabled, Paused: a.paused, Warning: a.warning, LastSuccess: a.lastSuccess, NewestSale: a.newestSale, NewestLot: a.newestLot, Total: len(a.order), Rows: []Row{}}
 	st.Platform = runtime.GOOS
+	st.ResumedAt = a.resumedAt
 	if a.cloudRefresh != nil {
 		c := a.cloud
 		c.LocalReady = !a.cloudOnly && a.enabled
@@ -751,6 +768,9 @@ func (a *App) state() State {
 		}
 		if m.busy {
 			st.Busy++
+		}
+		if m.restore > 0 && !a.cloudFresh(id, st.Now) {
+			st.Restoring++
 		}
 		if m.priority || m.due <= st.Now && !m.busy && !a.cloudFresh(id, st.Now) {
 			st.Waiting++

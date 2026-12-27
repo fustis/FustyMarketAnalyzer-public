@@ -78,11 +78,21 @@ func (a *App) startCloud() {
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
+		retried := false
 		for a.ctx.Err() == nil {
-			a.syncCloud()
-			a.mu.RLock()
+			networkFailure := a.syncCloud()
+			a.mu.Lock()
 			interval := time.Duration(a.cloud.Interval) * time.Second
-			a.mu.RUnlock()
+			// Wi-Fi may still be reconnecting after resume. Retry only a
+			// transport failure once. Never repeat an HTTP error or a push.
+			if networkFailure && !retried {
+				retried = true
+				interval = min(interval, 8*time.Second)
+				a.cloud.Next = timestamp() + int64(interval/time.Second)
+			} else {
+				retried = false
+			}
+			a.mu.Unlock()
 			timer := time.NewTimer(interval)
 			select {
 			case <-a.ctx.Done():
@@ -113,15 +123,15 @@ func (a *App) pushLoop(p cloudPush) {
 		case <-timer.C:
 		}
 		a.mu.RLock()
-		paused := a.paused
+		paused, ctx := a.paused, a.fetchCtx
 		a.mu.RUnlock()
 		if !paused {
-			err := a.pushLatest(a.ctx, p)
+			err := a.pushLatest(ctx, p)
 			a.mu.Lock()
 			if err == nil {
 				a.cloud.PushAt = timestamp()
 				a.cloud.PushError = ""
-			} else {
+			} else if ctx.Err() == nil {
 				a.cloud.PushError = err.Error()
 			}
 			a.mu.Unlock()
@@ -164,7 +174,9 @@ func (a *App) pushLatest(parent context.Context, p cloudPush) error {
 	req.Header.Set("Content-Encoding", "gzip")
 	req.Header.Set("Authorization", "Bearer "+p.Token)
 	req.Header.Set("User-Agent", ua)
-	res, err := (&http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	client := cloudClient(20 * time.Second)
+	defer client.CloseIdleConnections()
+	res, err := client.Do(req)
 	if err != nil {
 		return errors.New("облако недоступно для публикации")
 	}
@@ -176,11 +188,11 @@ func (a *App) pushLatest(parent context.Context, p cloudPush) error {
 	return nil
 }
 
-func (a *App) syncCloud() {
+func (a *App) syncCloud() bool {
 	a.mu.Lock()
 	if a.paused || a.ctx.Err() != nil || a.cloud.Busy {
 		a.mu.Unlock()
-		return
+		return false
 	}
 	ctx := a.fetchCtx
 	a.cloud.Busy = true
@@ -210,7 +222,7 @@ func (a *App) syncCloud() {
 	a.cloud.Next = timestamp() + a.cloud.Interval
 	a.changes++
 	if ctx.Err() != nil || a.paused {
-		return
+		return false
 	}
 	if err == nil {
 		err = a.applyCloud(bundle)
@@ -220,7 +232,7 @@ func (a *App) syncCloud() {
 			lifecycle("cloud sync failed")
 		}
 		a.cloud.Error = err.Error()
-		return
+		return errors.Is(err, errCloudConnection)
 	}
 	if a.cloud.LastSync == 0 || a.cloud.Error != "" {
 		lifecycle("cloud sync ok")
@@ -231,6 +243,7 @@ func (a *App) syncCloud() {
 	a.cloud.Successes++
 	a.cloud.LastSync = timestamp()
 	a.cloud.ExportedAt = bundle.ExportedAt
+	return false
 }
 
 // The HTTP request is outside the lock. Merge under the same lock as work()

@@ -431,7 +431,7 @@ func (a *App) handler(host string, dev bool, exit func()) http.Handler {
 					if !ok || m.busy || m.priority || a.cloudFresh(id, now) {
 						continue
 					}
-					if !m.skip && (it.Cat == "artefact" || len(m.rows) > 0 || isTrackedGift(id)) {
+					if !m.skip && (it.Cat == "artefact" || len(m.rows) > 0 || m.warm || isTrackedGift(id)) {
 						// A batch makes the normal queue due. Only a specific
 						// user-selected item can jump in front of this queue.
 						m.due = min(m.due, now)

@@ -1,5 +1,14 @@
 'use strict';
 
+// The waiting list has a stricter, stress-tested entry than the ordinary
+// period comparison. Always carry it through to the table and details.
+function periodPlan(r){
+ const c=r.DayNight;
+ if(!c?.TimingOK)return null;
+ if(waitCandidate(r))return c.Watch;
+ if(!bestOffer(r)||!(c.PlanBuy>0))return null;
+ return {buy:c.PlanBuy,sell:c.Gross,gain:c.PlanGain};
+}
 const marketHours=(function createMarketHours(){
  const pad=h=>String(h).padStart(2,'0');
  const clock=t=>new Date((t+10800)*1000);
@@ -41,19 +50,19 @@ const marketHours=(function createMarketHours(){
    </div>`;
  }
  function details(d){
-  const r=d.Row,c=r.DayNight;
+  const r=d.Row,c=r.DayNight,plan=periodPlan(r);
   const q=typeof qualityBadge==='function'?qualityBadge(r):'';
   const rest=typeof variantDetail==='function'?variantDetail(r):(r.Variant||'');
   const lot=esc(r.Name)+(q?' '+q:'')+' '+packLabel(r)+(rest?' · '+esc(rest):'');
   const compare=enough(c)?`<h3>${direction(c)} · лот ${packLabel(r)}</h3>
    ${pair('Закупка по низкой медиане',rub(c.TypicalCost))}
    ${pair('Выставить с учётом рынка',rub(c.Gross))}
-   ${c.TimingOK?pair('План покупки до',rub(c.PlanBuy))+pair('Плановая разница',signedRub(c.PlanGain)):'<small>Нет подтверждённого преимущества по времени.</small>'}
+   ${plan?pair(plan===c.Watch?'Ждать цену до':'План покупки до',rub(plan.buy))+pair('План продажи до',rub(plan.sell))+pair('Прибыль по плану',signedRub(plan.gain)):'<small>Нет подтверждённого плана по времени.</small>'}
    ${pair('Комиссия и расходы',rub(c.Fee))}
    ${pair('Разница после затрат',signedRub(c.TypicalGain),tone(c.TypicalGain))}
    <div class="summary periodScenario">
     ${pair('Выкуп сейчас',rub(c.Cost))}
-    ${pair('Предел выкупа по цели',rub(c.BuyLimit))}
+    ${pair('Предел при текущих лотах',rub(c.BuyLimit))}
     ${pair('Если купить сейчас',signedRub(c.Gain),tone(c.Gain))}
     ${pair('Доходность по сценарию',pct(c.ROI),tone(c.ROI))}
    </div>
@@ -133,16 +142,16 @@ function periodTable(match){
   return score(right)-score(left)||b.Sales-a.Sales||a.Key.localeCompare(b.Key);
  });
  $('#periodCount').textContent=cash(rows.length)+' '+plural(rows.length,'вариант','варианта','вариантов');
- const head=['Предмет','День за шт.','Ночь за шт.','Дешевле → дороже','Повторы','Выкуп лота','Брать до','Выставить до','После затрат'];
+ const head=['Предмет','День за шт.','Ночь за шт.','Дешевле → дороже','Повторы','Выкуп лота','Брать до','Выставить до','Сейчас чистыми'];
  const cell=(p,cls)=>`<td><b class="${cls}">${periodPrice(p)}</b><small class="periodDetail">${salesLabel(p.Count,false)}</small></td>`;
  const body=rows.map(r=>{
-  const c=r.DayNight,ok=enough(c);
+  const c=r.DayNight,ok=enough(c),plan=periodPlan(r);
   const note=[c.Partial?'часть истории':'',r.PartialLots?'часть лотов':''].filter(Boolean).join(' · ');
   return `<tr data-key="${esc(r.Key)}"><td>${tableIdentity(r)}</td>
     ${cell(c.Day,'sun')+cell(c.Night,'moon')}
     <td>${direction(c)}<small class="periodDetail">${c.BuyPeriod?pct(c.Spread):'—'}${c.Enough?'':' · мало сделок'}</small></td>
     <td title="${hint(c)}" class="${repeated(c)?'plus':''}">${c.ForwardPairs?c.NetWins+' из '+c.ForwardPairs:'—'}<small class="periodDetail">${note}</small></td>
-    <td>${rub(c.Cost)}</td><td>${c.TimingOK?rub(c.PlanBuy):'—'}</td><td>${ok?rub(c.Gross):'—'}${c.Capped?'<small class="periodDetail">ограничено рынком</small>':''}</td>
+    <td>${rub(c.Cost)}</td><td>${plan?rub(plan.buy)+(plan===c.Watch?'<small class="periodDetail">ждать цены</small>':''):'—'}</td><td>${ok?rub(c.Gross):'—'}${plan&&plan.sell<c.Gross?`<small class="periodDetail">по плану ${rub(plan.sell)}</small>`:c.Capped?'<small class="periodDetail">ограничено рынком</small>':''}</td>
     <td>${ok?`<b class="${c.Gain<=0||c.MeetsGoal&&bestOffer(r)?tone(c.Gain):''}">${signedRub(c.Gain)}</b><small class="periodDetail">${pct(c.ROI)}${c.MeetsGoal&&bestOffer(r)?' · по цели':''}</small>`:'—'}</td></tr>`;
  }).join('');
  return {rows,head,body,empty:'Нет вариантов с такими условиями. Проверь фильтры периода и цели.'};

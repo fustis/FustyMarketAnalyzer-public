@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.9.0"
+const appVersion = "1.9.1"
 
 // Secrets are accepted from the environment for headless CI runs and never
 // written to disk. Local desktop runs keep using the protected credentials file.
@@ -523,6 +523,22 @@ func syncWithConfig(ctx context.Context, db *Storage, cfg CloudConfig) (int, err
 	return mergeSyncBundle(db, bundle, timestamp())
 }
 
+var errCloudConnection = errors.New("облако недоступно")
+
+// Downloads and uploads are minutes apart. A shared, half-open HTTP/2
+// connection left behind after sleep can otherwise stall both indefinitely.
+// Each operation has its own pool and never follows a redirect with a key.
+func cloudClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true,
+			DisableKeepAlives: true, TLSHandshakeTimeout: 10 * time.Second,
+		},
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func fetchBundle(ctx context.Context, cfg CloudConfig) (SyncBundle, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", cfg.URL, nil)
 	if err != nil {
@@ -533,9 +549,11 @@ func fetchBundle(ctx context.Context, cfg CloudConfig) (SyncBundle, error) {
 	if cfg.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	}
-	res, err := (&http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	client := cloudClient(15 * time.Second)
+	defer client.CloseIdleConnections()
+	res, err := client.Do(req)
 	if err != nil {
-		return SyncBundle{}, errors.New("облако недоступно")
+		return SyncBundle{}, errCloudConnection
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {

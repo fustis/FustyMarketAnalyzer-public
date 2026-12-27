@@ -115,10 +115,12 @@ func (a *Session) clearToken(t string) {
 func (a *Session) access(ctx context.Context) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.token != "" && time.Until(a.expires) > time.Minute {
+	// Linux monotonic time stops during suspend. EXBO expiry is wall time.
+	now := time.Now().Round(0)
+	if a.token != "" && a.expires.Sub(now) > time.Minute {
 		return a.token, nil
 	}
-	if time.Now().Before(a.retry) {
+	if now.Before(a.retry) {
 		return "", &MarketError{a.lastCode, a.last}
 	}
 	if !a.cred.valid() {

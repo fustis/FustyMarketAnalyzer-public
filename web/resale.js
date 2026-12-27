@@ -33,7 +33,7 @@ function dealID(r){
 }
 function waitCandidate(r,at=marketNow()){
  const d=r.DayNight,w=d?.Watch,x=r.Exit,t=r.Trade;
- return !!(w&&d.TimingOK&&t&&x&&!t.Best&&!r.Stale&&!r.PartialLots&&t.Cost>w.buy&&w.buy>0&&w.matches>=2&&
+ return !!(!lostPrices&&at-S.Now<=15&&w&&d.TimingOK&&t&&x&&!t.Best&&!r.Stale&&!r.PartialLots&&t.Cost>w.buy&&w.buy>0&&w.matches>=2&&
   w.sell<=x.own_max&&w.sell<=x.max_gross&&w.gain>0&&w.stress_gain>0&&t.ConfirmedUntil>at&&
   r.QuoteUntil>at+60&&at-Math.min(r.LotsAsOf,r.HistoryAsOf)<=1200);
 }
@@ -68,9 +68,23 @@ function waitingTable(candidates,match){
   </tr>`;
  }).join('');
  const after=`<div class="offerFoot"><span>Целей для наблюдения · ${cash(rows.length)}. Сейчас дороже лимита.</span><button class="subtle" data-deal-view="now">К текущим лотам ${icon('arrow')}</button></div>`;
- return {rows,head,body,empty:'Нет планов с повторяемой ценой покупки и продажи. Проверь фильтры.',after};
+ return {rows,head,body,empty:lostPrices?'Связь прервана. Ждём свежий ответ приложения.':!S.Rows.length?'Ждём свежие лоты и продажи.':candidates.length?'Нет совпадений. Проверь поиск и фильтры.':'Нет планов с повторяемой ценой покупки и продажи.',after};
+}
+function dealProgress(){
+ const checked=S.Rows.reduce((t,r)=>Math.max(t,r.LotChecked||0),0);
+ const syncAt=S.Cloud?.LastSync||0,okAt=S.Rate?.LastOK||0;
+ const source=Math.max(okAt,syncAt);
+ const status=lostPrices?'Нет связи с приложением':S.Paused?'Проверка на паузе':
+  S.Restoring?'После сна осталось проверить '+cash(S.Restoring):
+  S.Rate?.ConnectivityIssue?'Восстанавливаем связь с EXBO':
+  checked?'Лоты проверены в '+compactTime(checked):
+  source&&S.Now-source<120?'Получаем цены':'Ждём ответ';
+ const more=S.Rate?.Recent?cash(S.Rate.Recent)+' запр./мин':'';
+ const tail=watchView?'Ориентиры за лот при снижении цены':'За весь лот · цены в игре проверь через «Сверить»';
+ $('#subtitle').textContent=[status,cash(S.Rows.length)+' '+plural(S.Rows.length,'вариант','варианта','вариантов'),more,tail,'08–22 / 22–08 МСК'].filter(Boolean).join(' · ');
 }
 function bestTable(match){
+ dealProgress();
  const candidates=S.Rows.filter(bestOffer),at=marketNow();
  const wait=S.Rows.filter(r=>waitCandidate(r,at));
  if($('#nowCount'))$('#nowCount').textContent=cash(candidates.length);
@@ -110,7 +124,12 @@ function bestTable(match){
   if(reason)rejected.set(reason,(rejected.get(reason)||0)+1);
  }
  const reasons=[...rejected].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([label,n])=>esc(label)+' · '+cash(n)).join('   ');
- const empty=candidates.length?'Нет совпадений. Проверь поиск и фильтры.':qualifying.length?'Есть варианты по цели, но они не прошли проверку.':'Сейчас нет лотов с нужной прибылью после комиссии и проверки на снижение цены.';
+ const losses=S.Rows.filter(r=>r.Trade&&r.Trade.Gain<=0).length;
+ const below=S.Rows.filter(r=>r.Trade?.Gain>0&&!r.Trade.Qualifies).length;
+ const empty=lostPrices?'Связь прервана. Ждём свежий ответ приложения.':candidates.length?'Нет совпадений. Проверь поиск и фильтры.':
+  !S.Rows.length?(S.Paused?'Сбор на паузе. Возобнови его в статусе проверки.':S.Restoring?'Возвращаем цены после сна. Старые лоты скрыты.':'Ждём свежие лоты и продажи. Устаревшие цены скрыты.'):
+  qualifying.length?'Есть варианты по цели, но они не прошли проверку.':
+  'Подходящих лотов пока нет. '+[losses?'Не окупаются после расходов — '+cash(losses):'',below?'Ниже цели или без запаса — '+cash(below):'',S.Rows.length-losses-below?'Без расчёта — '+cash(S.Rows.length-losses-below):''].filter(Boolean).join(' · ');
  const watchLink=wait.length?`<button class="link" data-deal-view="wait">Планы дня и ночи · ${cash(wait.length)} ${icon('arrow')}</button>`:'';
  const after=`<div class="offerFoot"><span><b>${cash(rows.length)}</b> из ${cash(qualifying.length)} по цели${reasons?'   ·   '+reasons:''}</span>${watchLink}<button class="subtle" data-filter="profit">Все по цели ${icon('arrow')}</button></div>`;
  return {rows,head,body,empty,after};

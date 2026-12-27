@@ -275,7 +275,7 @@ async function refreshData(){
   else if(view!=='market')renderSecondary();
   const q=res&&typeof res==='object'&&res.queued!=null?Number(res.queued)||0:0;
   const cloud=res&&typeof res==='object'&&res.cloud;
-  if(!(view==='flip'&&(pageFilter==='offers'||pageFilter==='items')))toast(q>0?`Обновляем: ${q} позиций в очереди${cloud?' и облако':''}`:'Запросили свежие данные');
+  toast(q>0?`Проверяем ${cash(q)} поз.${cloud?' и облако':''}`:cloud?'Запросили снимок из облака':S.Busy||S.Cloud?.Busy?'Проверка уже идёт':'Нет позиций для повторной проверки');
   for(const ms of [4000,10000,18000])refreshTimers.push(setTimeout(async()=>{
    if(exit)return;
    try{
@@ -370,7 +370,7 @@ function renderHeader(){
   if(S.NewestSale&&S.Now-S.NewestSale>20*60) staleParts.push('сделки с '+stamp(S.NewestSale)+' ('+ago(S.NewestSale)+')');
   if(S.NewestLot&&S.Now-S.NewestLot>20*60) staleParts.push('лоты с '+stamp(S.NewestLot)+' ('+ago(S.NewestLot)+')');
  }
- const staleMsg=staleParts.length?'STALZONE API не присылает свежие данные: '+staleParts.join(', ')+'. Данные старше 20 минут скрыты; проверяем автоматически.':'';
+ const staleMsg=S.Restoring&&!S.Rows.length?'Обновляем цены после сна. Осталось проверить '+cash(S.Restoring)+' поз. Данные старше 20 минут скрыты.':staleParts.length?'STALZONE API не присылает свежие данные: '+staleParts.join(', ')+'. Данные старше 20 минут скрыты; проверяем автоматически.':'';
  const msg=!S.Ready?S.Warning:S.Paused?(c?'Синхронизация на этом устройстве приостановлена. ':'Сбор приостановлен. ')+S.Warning:g.ConnectivityIssue?(S.Warning||'Нет ответа от EXBO.')+(g.PausedUntil>S.Now?' Следующая проверка в '+compactTime(g.PausedUntil):' Проверяем связь…'):g.PausedUntil>S.Now?'Пауза EXBO до '+compactTime(g.PausedUntil):c?.Hybrid&&!c.LocalReady?'Локальный сбор выключен. Проверь ключи EXBO в настройках.':staleMsg||cloudNotice();
  $('#warning').hidden=!msg;
  $('#warning').innerHTML=esc(msg)+' <button class="link" data-act="'+(!S.Ready?'connect':'status')+'">Подробнее</button>';
@@ -419,10 +419,10 @@ function renderMarket(force=false){
  if(!S.Ready){panelMessage('Подключи аукцион','Введи Client ID и Client Secret приложения EXBO, чтобы загрузить лоты и историю продаж.','<button class="primary" data-act="connect">Подключить EXBO</button>');return}
  if(S.Cloud&&!S.Rows.length){
   const c=S.Cloud,local=c.Hybrid&&c.LocalReady;
-  const title=S.Paused?'Проверка приостановлена':c.Busy?'Загружаем данные аукциона':local&&S.Busy?'Проверяем продажи и лоты':c.Error?'Облако недоступно':c.LastSync&&!c.Fresh?'Ждём свежие цены':c.LastSync?'Нет подходящих предметов':'Подключаемся к облаку';
-  const info=S.Paused?'Нажми «Продолжить», чтобы снова получать цены.':cloudNotice()||(c.Fresh?'В облаке свежих предметов '+c.Fresh+' из '+c.Total+'. Проверь условия ликвидности в настройках.':'Загружаем список наблюдения.');
+  const title=S.Paused?'Проверка приостановлена':S.Restoring?'Обновляем цены после сна':c.Busy?'Загружаем данные аукциона':local&&S.Busy?'Проверяем продажи и лоты':c.Error?'Облако недоступно':c.LastSync&&!c.Fresh?'Ждём свежие цены':c.LastSync?'Нет подходящих предметов':'Подключаемся к облаку';
+  const info=S.Paused?'Нажми «Продолжить», чтобы снова получать цены.':S.Restoring?'Проверяем прежние лоты и избранное. Осталось '+cash(S.Restoring)+'.':cloudNotice()||(c.Fresh?'В облаке свежих предметов '+c.Fresh+' из '+c.Total+'. Проверь условия ликвидности в настройках.':'Загружаем список наблюдения.');
   const detail=S.Paused?'':local?' На этом устройстве проверяется каталог из '+cash(S.Total)+' предметов.':c.Next?' Следующая попытка в '+compactTime(c.Next)+'.':'';
-  const act=S.Paused?'<button class="primary" data-act="resume">Продолжить</button>':c.Busy?'':'<button class="primary" data-act="syncCloud">Обновить из облака</button>';
+  const act=S.Paused?'<button class="primary" data-act="resume">Продолжить</button>':local?'<button class="primary" data-act="refreshData">Обновить предложения</button>':c.Busy?'':'<button class="primary" data-act="syncCloud">Обновить из облака</button>';
   panelMessage(title,esc(info+detail),act+'<button class="subtle" data-act="status">Статус проверки</button>');return
  }
  if(!S.Rows.length){panelMessage(S.Paused?'Проверка приостановлена':S.Rate.ConnectivityIssue?'Ждём ответа EXBO':S.Checked<S.Total?'Проверяем ликвидность':'Нет подходящих предметов',S.Paused?'Возобнови сбор в разделе «Статус проверки».':S.Checked<S.Total?'Список заполняется после проверки продаж и лотов. Устаревшие цены скрыты.':'Открой настройки и проверь пороги ликвидности.','<button class="subtle" data-act="status">Статус проверки</button>');return}
@@ -688,11 +688,10 @@ function buildBar(){
   if(watchView)scope.innerHTML='<option value="all">Оба периода</option><option value="day">Закупка днём</option><option value="night">Закупка ночью</option><option value="pinned">Избранное</option>';
   scope.value=dealScope;
   scope.onchange=()=>{dealScope=scope.value;$('#page').scrollTop=0;renderSecondary()};
-  $('#subtitle').textContent='Цены за целый лот. Нажми «Сверить», чтобы подставить цены из игры. День 08–22, ночь 22–08 МСК.';
+  dealProgress();
   $('#footnote').textContent=`Порог ${cash(c.MinROI)}% и ${rub(c.MinProfit||1)} чистыми${c.Budget?', бюджет до '+rub(c.Budget):''}. Нужны полные данные и не менее 3 продаж по цене выставления за сутки, из них минимум 2 в разное время за 2 ч. «Если дешевле» — прибыль при снижении цены до нижнего квартиля за сутки. Учитываем конкурентов всех размеров. Медианы дня и ночи приведены для сравнения. Проверь лот в игре.`;
  }
  if(isBest&&watchView){
-  $('#subtitle').textContent='Сейчас выкуп дороже лимита. Это ориентиры на случай снижения цены за лот. День 08–22, ночь 22–08 МСК.';
   $('#footnote').textContent='«Пары» показывают, сколько раз за неделю цены закупки и последующей продажи встречались в соседних периодах. Нужно от двух совпадений. В цене продажи учитываем все действующие лоты, в том числе самый дешёвый. Порог прибыли должен сохраняться и при снижении цены. Перед покупкой дождись нового предложения и сверь его в игре.';
  }
  if(view==='flip'&&['profit','all'].includes(pageFilter))$('#footnote').textContent=`Продажи учитываем для такой же пачки, конкурентов сравниваем по цене за штуку. Учитываем шаг ${rub(c.Step)} за штуку, комиссию ${cash(c.Fee)}% и ${rub(c.Extra)} расходов на лот. По цели нужно от ${cash(c.MinROI)}% и ${rub(c.MinProfit||1)} чистой прибыли. У частичных списков могут быть более дешёвые конкуренты.`;
@@ -1351,13 +1350,21 @@ async function sync(force=false){
  lock=true;const id=++pollID;
  try{
   const fresh=await ask('state');if(id!==pollID)return;
-  const old=S;S=fresh;lostPrices=false;lastStateAt=Math.floor(Date.now()/1000);
+  const old=S;
+  const woke=!!old&&fresh.ResumedAt>0&&fresh.ResumedAt!==old.ResumedAt;
+  S=fresh;lostPrices=false;lastStateAt=Math.floor(Date.now()/1000);
+  if(woke){
+   if(review)review.blocked=true;
+   renderedVersion='';
+   offerEtag=itemOfferEtag='';
+   if(modal==='hours')close();
+  }
   if(old&&(old.Config.Region!==fresh.Config.Region||old.Rate.Requests>fresh.Rate.Requests)){
    focusSent='';renderedVersion='';resetOfferViews();
    if(view!=='market'){buildBar();if($('#tableQuery'))$('#tableQuery').value=pageQuery}
   }
   rawRows=new Map(S.Rows.map(r=>[r.Key,r]));
-  detectDeals(!old||old.Config.Region!==fresh.Config.Region||old.Rate.Requests>fresh.Rate.Requests);
+  detectDeals(woke||!old||old.Config.Region!==fresh.Config.Region||old.Rate.Requests>fresh.Rate.Requests);
   updateReview();
   renderHeader();
   if(modal==='status')$('#modal .modalBody').innerHTML=statusBody();

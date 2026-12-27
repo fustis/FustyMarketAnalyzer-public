@@ -140,6 +140,7 @@ func run() error {
 	go func() { done <- srv.Serve(ln); cancel() }()
 	// Most cold reads take around 10 seconds. Network work may overlap,
 	// but every request, including extra pages, goes through one limiter.
+	app.watchResume()
 	if cloudOnly || hybrid {
 		app.startCloud()
 	}
